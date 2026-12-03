@@ -55,11 +55,11 @@ void getWaterOptics(int act, vec3 p, float t, out vec3 sigma, out vec3 ambientCo
     sunDir     = normalize(vec3(0.22, 0.82, 0.52));
     sunCol     = vec3(2.25, 2.35, 2.45);
   } else {
-    /* Emergence: Golden-Hour Arctic Twilight Horizon */
+    /* Emergence: Dramatic 3/4 Side-Lit Golden-Hour Arctic Twilight Fjord & Polar Aurora! */
     sigma      = vec3(0.056, 0.018, 0.010);
     ambientCol = vec3(0.015, 0.105, 0.245);
-    sunDir     = normalize(vec3(0.08, 0.14, 0.985)); /* dramatic low golden polar sun straight down fjord! */
-    sunCol     = vec3(2.6, 1.55, 0.78);
+    sunDir     = normalize(vec3(-0.32, 0.085, 0.943)); /* off-center left sunset -> blazing 3/4 ice relief + dark indigo aurora sky! */
+    sunCol     = vec3(2.85, 1.35, 0.56);
   }
 }
 
@@ -73,39 +73,141 @@ vec3 sampleCaustic(vec3 p, vec3 sunDir, int act) {
   return pow(max(c1 * 0.75 + c2 * 0.28, 0.0), vec3(1.15)) * depthFade;
 }
 
-/* ---- Golden-Hour Arctic Twilight + Shimmering Polar Aurora Sky / Tropical Midday Sky ---- */
+/* ---- Cinematic Golden-Hour Arctic Twilight Sky: Dramatic Sunset Clouds, Vivid Polar Aurora, Stars & Fjord Peaks ---- */
 vec3 evalSky(vec3 rd, vec3 sunDir, int act, float t) {
   float sy = max(rd.y, 0.0);
   float sd = max(dot(rd, sunDir), 0.0);
-  if (act >= 5) {
-    /* Rich Nordic twilight sky: deep midnight-indigo zenith -> sapphire mid -> glowing copper-amber polar sunset! */
-    vec3 zen = vec3(0.014, 0.036, 0.115);
-    vec3 mid = vec3(0.075, 0.19, 0.36);
-    vec3 hor = vec3(0.84, 0.40, 0.17);
-    vec3 col = mix(hor, mix(mid, zen, pow(sy, 0.52)), pow(sy, 0.30));
-    /* Crisp backlit polar cirrus clouds */
-    vec2 cuv = rd.xz / (sy + 0.16) * 0.10;
-    float cl = textureLod(uNoise3D, vec3(cuv, 0.32), 0.0).g;
-    col = mix(col, vec3(1.10, 0.58, 0.30) * (0.50 + 0.65 * pow(sd, 3.0)), sstep(0.48, 0.84, cl) * sstep(0.03, 0.22, sy) * 0.42);
-    /* Luminous Emerald-Cyan-Violet Polar Aurora curtains dancing across the Arctic twilight sky! */
-    if (act == 6 && sy > 0.03) {
-      vec2 auv = rd.xz / (sy + 0.12);
-      float w1 = sin(auv.x * 1.15 + t * 0.25 + sin(auv.y * 0.65) * 1.8);
-      float w2 = cos(auv.x * 2.1 - t * 0.20 + auv.y * 0.45);
-      float w3 = sin(auv.x * 0.72 - t * 0.16 + cos(auv.y * 0.50) * 1.4);
-      float curt1 = exp(-abs(w1 + w2 * 0.45) * 3.0);
-      float curt2 = exp(-abs(w3) * 3.8) * 0.75;
-      float curtain = (curt1 + curt2) * sstep(0.05, 0.18, sy) * (1.0 - sstep(0.46, 0.88, sy));
-      float rayStreak = 0.50 + 0.50 * textureLod(uNoise3D, vec3(auv * 0.45, t * 0.035), 0.0).r;
-      vec3 aurCol = mix(vec3(0.06, 1.05, 0.64), vec3(0.55, 0.22, 1.08), sstep(0.14, 0.34, sy));
-      col += aurCol * curtain * rayStreak * 1.65;
+  if (act == 5) {
+    /* Fast high-contrast polar skylight refracted through Act VI sub-ice lead (zero underwater cloud march cost!) */
+    vec3 col = mix(vec3(0.55, 0.68, 0.85), vec3(0.04, 0.14, 0.36), pow(sy, 0.45));
+    col += vec3(1.5, 1.35, 1.15) * pow(sd, 14.0) * 0.55 + vec3(5.0, 4.2, 3.0) * pow(sd, 220.0);
+    return col;
+  }
+  if (act == 6) {
+    /* Rich Nordic Twilight Sky: deep midnight-indigo zenith -> twilight cobalt -> fiery copper-rose horizon toward left sunset! */
+    float sunAz = pow(max(dot(normalize(rd.xz + vec2(1e-5, 0.0)), normalize(sunDir.xz)), 0.0), 2.8);
+    vec3 zen = vec3(0.003, 0.010, 0.048);
+    vec3 mid = vec3(0.018, 0.050, 0.155);
+    vec3 hor = mix(vec3(0.055, 0.095, 0.215), vec3(0.92, 0.32, 0.11), sunAz);
+    vec3 col = mix(hor, mix(mid, zen, pow(sy, 0.44)), pow(sy, 0.34));
+
+    /* Controlled tight solar sunset glow + fanning crepuscular rays on left horizon (ZERO whiteout!) */
+    float az = atan(rd.x, rd.z);
+    float crep = pow(0.5 + 0.5 * sin(az * 16.0 - sy * 7.0 + 0.6), 3.0) * pow(sd, 6.5) * (1.0 - sstep(0.06, 0.34, sy));
+    col += vec3(1.42, 0.52, 0.16) * (pow(sd, 22.0) * 0.45 + crep * 0.24);
+
+    /* Crisp High-Latitude Twilight Starfield twinkling across the dark polar indigo upper sky */
+    if (sy > 0.09) {
+      vec3 sDir = normalize(rd);
+      vec3 sGrid = floor(sDir * 195.0);
+      vec3 sHash = hash33(uvec3(ivec3(sGrid) + 4096));
+      if (sHash.x > 0.990) {
+        vec3 sCtr = normalize(sGrid + 0.18 + 0.64 * sHash);
+        float dStar = length(sDir - sCtr) * 195.0;
+        float tw = 0.65 + 0.35 * sin(t * (2.4 + 4.0 * sHash.y) + sHash.z * TAU);
+        float br = exp(-dStar * dStar * 20.0) * sstep(0.09, 0.30, sy) * (1.0 - 0.85 * pow(sd, 4.0)) * tw;
+        vec3 stCol = mix(vec3(0.75, 0.90, 1.0), vec3(1.0, 0.88, 0.72), sHash.z);
+        col += stCol * br * 2.4;
+      }
     }
-    col += vec3(1.8, 0.95, 0.38) * pow(sd, 12.0) * 0.68;
-    col += vec3(7.0, 4.5, 2.0) * pow(sd, 320.0);
+
+    /* 8-Step Sculpted Vertically-Rayed Polar Aurora Borealis Curtains (crisp 557nm emerald ribbons -> 630nm violet tips!) */
+    vec3 aurAcc = vec3(0.0);
+    if (sy > 0.05) {
+      float leadS = syncVal(5u, t);
+      float bowlS = syncVal(7u, t);
+      for (int ai = 0; ai < 8; ai++) {
+        float af = (float(ai) + 0.5) / 8.0;
+        float alt = mix(0.95, 2.35, af);
+        vec2 auv = rd.xz * (alt / (sy + 0.10));
+        /* Crisp sinuous geomagnetic aurora curtains sweeping dramatically across the dark polar fjord sky! */
+        float wave1 = sin(auv.x * 0.65 + t * 0.22 + sin(auv.y * 0.38 - t * 0.09) * 1.4) * 1.15;
+        float wave2 = cos(auv.x * 0.95 - t * 0.16 + sin(auv.y * 0.32) * 1.1) * 0.95;
+        float rib1 = exp(-abs(auv.y - (5.0 + wave1)) * 2.85);
+        float rib2 = exp(-abs(auv.y - (8.2 + wave2)) * 2.45) * 0.78;
+        float rib3 = exp(-abs(auv.x + 2.2 - sin(auv.y * 0.52 + t * 0.18) * 1.8) * 2.55) * 0.65;
+        /* Crisp vertical shimmering magnetic ray filaments dancing along the curtains */
+        float nRay = textureLod(uNoise3D, vec3(auv * 0.45, t * 0.03 + af * 0.04), 0.0).r;
+        float nFine = textureLod(uNoise3D, vec3(auv * 1.25 + vec2(0.0, t * 0.05), af * 0.06), 0.0).g;
+        float streak = 0.15 + 1.55 * pow(nRay * 0.55 + nFine * 0.45, 2.15);
+        float vProf = pow(1.0 - af, 1.35) * sstep(0.0, 0.12, af);
+        vec3 bandCol = mix(vec3(0.04, 1.55, 0.58), vec3(0.08, 0.92, 0.98), sstep(0.16, 0.54, af));
+        bandCol = mix(bandCol, vec3(0.76, 0.14, 1.18), sstep(0.46, 0.92, af));
+        aurAcc += bandCol * (rib1 + rib2 + rib3) * streak * vProf;
+      }
+      float aurMask = sstep(0.05, 0.15, sy) * (1.0 - sstep(0.56, 0.92, sy)) * (1.0 - 0.62 * pow(sd, 3.0));
+      col += aurAcc * aurMask * (0.62 + 0.16 * leadS + 0.14 * bowlS);
+    }
+
+    /* 10-Step Volumetric Golden-Hour Arctic Stratocumulus & Swept Cirrus Clouds (Deep Indigo Bases + Fiery Copper-Gold Rims!) */
+    if (sy > 0.014) {
+      vec3 clScat = vec3(0.0);
+      float clTr = 1.0;
+      float clPhase = 0.30 + 0.95 * pow(sd, 4.0) + 0.85 * pow(sd, 16.0);
+      float invSy = 1.0 / max(sy, 0.055);
+      for (int ci = 0; ci < 10; ci++) {
+        float cf = (float(ci) + 0.5) / 10.0;
+        float h = mix(1.9, 3.8, cf);
+        vec2 cp = rd.xz * (h * invSy) + vec2(t * 0.10, -t * 0.05);
+        vec4 nA = textureLod(uNoise3D, vec3(cp * 0.048, cf * 0.35 + 0.14), 0.0);
+        vec4 nB = textureLod(uNoise3D, vec3(cp * 0.115 + vec2(1.7, 3.1), cf * 0.50 + 0.22), 0.0);
+        float baseD = nA.r * 0.66 + nB.g * 0.38;
+        float hShape = sin(cf * PI);
+        float dens = smoothstep(0.46, 0.80, baseD) * hShape * 0.66;
+        if (dens > 0.002) {
+          vec2 cpSun = cp + sunDir.xz * 1.95;
+          float dSun = smoothstep(0.44, 0.80, textureLod(uNoise3D, vec3(cpSun * 0.048, cf * 0.35 + 0.26), 0.0).r);
+          float sunLit = exp(-dSun * 3.10) * (0.32 + 0.68 * cf);
+          vec3 darkBase = mix(vec3(0.014, 0.026, 0.072), vec3(0.075, 0.068, 0.145), cf);
+          vec3 goldRim  = vec3(1.25, 0.44, 0.14) * clPhase * sunLit * (0.30 + 0.70 * sunAz);
+          vec3 aurTop   = vec3(0.03, 0.22, 0.16) * cf * (1.0 - sunAz * 0.75);
+          vec3 cLit = darkBase * (0.58 + 0.42 * cf) + goldRim * 0.72 + aurTop;
+          float a = 1.0 - exp(-dens * 0.72);
+          clScat += clTr * cLit * a;
+          clTr *= (1.0 - a);
+          if (clTr < 0.05) break;
+        }
+      }
+      float horFade = sstep(0.014, 0.085, sy) * (1.0 - sstep(0.62, 0.92, sy));
+      col = mix(col, col * clTr + clScat, horFade * 0.88);
+    }
+
+    /* Distant Snow-Capped Arctic Fjord Mountain Range (Smooth Multi-Octave Analytical Ridged Greenland Peaks!) */
+    if (rd.y > -0.02 && rd.y < 0.14) {
+      float a = az;
+      float r1 = 1.0 - abs(sin(a * 4.2 + 0.65));
+      float r2 = 1.0 - abs(sin(a * 9.7 - 1.35 + 0.35 * sin(a * 3.1)));
+      float r3 = 1.0 - abs(sin(a * 21.3 + 2.10));
+      float r4 = 1.0 - abs(sin(a * 43.0 - 0.85));
+      float peakProf = 0.038 * r1 * r1 + 0.022 * r2 * r2 + 0.0085 * r3 + 0.0032 * r4;
+      float peakH = 0.012 + peakProf * (0.55 + 0.45 * sstep(0.04, 0.26, abs(a)));
+      if (rd.y < peakH) {
+        float a2 = a + 0.004;
+        float p2 = 0.012 + (0.038 * pow(1.0 - abs(sin(a2 * 4.2 + 0.65)), 2.0)
+                          + 0.022 * pow(1.0 - abs(sin(a2 * 9.7 - 1.35 + 0.35 * sin(a2 * 3.1))), 2.0)
+                          + 0.0085 * (1.0 - abs(sin(a2 * 21.3 + 2.10)))) * (0.55 + 0.45 * sstep(0.04, 0.26, abs(a2)));
+        float slope = (p2 - peakH) * 240.0;
+        float sunFace = sstep(-0.3, 1.2, slope * sign(sunDir.x - rd.x + 0.05));
+        float snowLine = sstep(peakH * 0.42, peakH * 0.88, rd.y);
+        vec3 mtnShad = mix(vec3(0.022, 0.046, 0.110), vec3(0.14, 0.22, 0.34), snowLine * 0.65);
+        vec3 mtnGlow = mix(vec3(0.55, 0.26, 0.18), vec3(1.05, 0.56, 0.34), snowLine);
+        vec3 mtnCol = mix(mtnShad, mtnGlow, sunFace * 0.62);
+        float mist = exp(-max(rd.y, 0.0) * 34.0);
+        mtnCol = mix(mtnCol, hor * 0.46, mist * 0.58);
+        float edgeAA = sstep(peakH, peakH - 0.0018, rd.y);
+        col = mix(col, mtnCol, edgeAA);
+      }
+    }
+
+    /* Crisp Low Golden Polar Solar Disc & Tight Corona (left horizon) */
+    col += vec3(6.8, 3.2, 1.1) * pow(sd, 340.0);
     return col;
   }
   /* Tropical midday sky visible through Snell's Window */
   vec3 col = mix(vec3(0.32, 0.68, 0.92), vec3(0.06, 0.24, 0.68), pow(sy, 0.55));
+  vec2 cuv = rd.xz / (sy + 0.25) * 0.14;
+  float cl = textureLod(uNoise3D, vec3(cuv, 0.25), 0.0).r;
+  col = mix(col, vec3(0.95, 0.97, 1.0), sstep(0.55, 0.85, cl) * sstep(0.05, 0.35, sy) * 0.45);
   col += vec3(1.8, 1.6, 1.15) * pow(sd, 14.0) * 0.55;
   col += vec3(9.0, 8.0, 5.5) * pow(sd, 340.0);
   return col;
@@ -265,19 +367,95 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
     sssCol = vec3(0.74, 0.68, 0.08) * (0.75 + 0.45 * kn.a);
 
   } else if (h.mat == MAT_FISH_SILVER) {
-    /* Sleek mirror-silver flanks with fine iridescent fish-scale shimmer & dark indigo dorsal stripe! */
-    float dorsal = sstep(0.12, 0.65, h.norm.y);
-    float scalePat = 0.5 + 0.5 * sin(h.uv.x * 58.0) * sin(h.uv.y * 28.0);
-    albedo = mix(vec3(0.92, 0.96, 1.0), vec3(0.10, 0.24, 0.42), dorsal) * (0.92 + 0.14 * scalePat);
-    metal = 0.92; rough = mix(0.14, 0.08, scalePat);
+    /* Anatomically Textured Tropical Reef Sardine / Blue-Green Chromis: imbricated diamond scales, golden-ring eyes, gill slit & ribbed fins! */
+    float sp = hash11(float(h.seed) * 0.73);
+    vec3 dorsalCol = (sp < 0.55) ? vec3(0.04, 0.22, 0.44) : ((sp < 0.82) ? vec3(0.04, 0.38, 0.42) : vec3(0.72, 0.28, 0.08));
+    vec3 latStripe = (sp < 0.55) ? vec3(0.18, 0.86, 0.98) : ((sp < 0.82) ? vec3(0.28, 0.98, 0.78) : vec3(1.00, 0.68, 0.16));
+    if (h.uv.y < -0.5) {
+      /* Sculpted translucent paired pectoral & pelvic fins with fine ribbed fin-ray striations */
+      float ray = 0.5 + 0.5 * sin((-h.uv.y - 1.0) * 38.0 + h.uv.x * 6.0);
+      albedo = mix(vec3(0.52, 0.74, 0.86), vec3(0.88, 0.95, 1.0), ray) * (0.85 + 0.25 * (1.0 - h.uv.x));
+      metal = 0.25; rough = 0.28; sss = 0.75; sssCol = mix(latStripe, vec3(0.7, 0.9, 1.0), 0.5);
+    } else {
+      float u = h.uv.x;
+      float ang = h.uv.y * TAU;
+      float sa = sin(ang), ca = cos(ang);
+      /* Imbricated overlapping diamond fish-scale grid + subtle normal ripple */
+      vec2 scG = vec2(u * 38.0, h.uv.y * 22.0);
+      scG.x += 0.5 * floor(scG.y);
+      vec2 scF = fract(scG) - 0.5;
+      float scD = length(scF * vec2(1.15, 1.35));
+      float scRim = sstep(0.32, 0.56, scD);
+      float scMask = sstep(0.21, 0.27, u) * (1.0 - sstep(0.73, 0.80, u));
+      float back = sstep(0.05, 0.62, sa);
+      float stripe = exp(-pow((sa - 0.06) / 0.14, 2.0)) * scMask;
+      albedo = mix(vec3(0.90, 0.94, 0.98), dorsalCol, back);
+      albedo = mix(albedo, latStripe, stripe * 0.68);
+      albedo *= mix(1.0, 0.86 + 0.24 * (1.0 - scRim), scMask);
+      /* Subtle curved vertical mackerel/reef tiger bars on dorsal flank */
+      float bars = 0.5 + 0.5 * sin(u * 48.0 + sa * 5.5);
+      albedo *= 1.0 - 0.26 * bars * sstep(0.18, 0.68, sa) * scMask;
+      /* Curved dark gill operculum line behind head (u ≈ 0.22) */
+      float gill = exp(-pow((u - 0.225 + 0.03 * sa * sa) / 0.011, 2.0)) * (1.0 - sstep(0.45, 0.78, abs(sa)));
+      albedo = mix(albedo, vec3(0.02, 0.05, 0.09), gill * 0.82);
+      /* Glossy black eye pupil + bright metallic gold iris ring on both sides of head! */
+      float dEye = length(vec2((u - 0.115) * 1.45, (sa - 0.14) * 0.34));
+      float eyeSide = sstep(0.38, 0.65, abs(ca));
+      float iris = sstep(0.048, 0.036, dEye) * eyeSide;
+      float pupil = sstep(0.026, 0.018, dEye) * eyeSide;
+      albedo = mix(albedo, vec3(0.95, 0.76, 0.22), iris);
+      albedo = mix(albedo, vec3(0.01, 0.01, 0.02), pupil);
+      /* Ribbed translucent caudal tail fin striations (u > 0.76) */
+      float tailMask = sstep(0.75, 0.82, u);
+      float finRays = 0.5 + 0.5 * sin(sa * 36.0);
+      albedo = mix(albedo, mix(dorsalCol * 0.7, vec3(0.75, 0.88, 0.95), finRays), tailMask * 0.78);
+      /* Perturb normal slightly along scale rims for realistic wet metallic glitter */
+      vec3 tng = normalize(abs(N.y) < 0.9 ? cross(N, vec3(0, 1, 0)) : cross(N, vec3(1, 0, 0)));
+      N = normalize(N + tng * (scF.x * 0.28 * scMask) + cross(N, tng) * (scF.y * 0.28 * scMask));
+      metal = mix(0.84, 0.12, max(tailMask, pupil));
+      rough = mix(mix(0.14, 0.06, 1.0 - scRim), 0.04, pupil);
+    }
 
   } else if (h.mat == MAT_MANTA) {
+    /* Museum-Grade Giant Oceanic Manta Ray (Mobula birostris): velvety dorsal chevrons, 5 paired ventral gill slits & dermal skin! */
     bool belly = (h.col.r > 0.5);
-    float chev = sstep(0.4, 0.7, sin(abs(h.uv.x - 0.5) * 14.0 - h.uv.y * 8.0)) * sstep(0.1, 0.45, h.uv.y) * (1.0 - sstep(0.45, 0.75, h.uv.y));
-    float skin = textureLod(uNoise3D, h.pos * 1.4, 0.0).r;
-    albedo = belly ? vec3(0.84, 0.88, 0.90) : mix(vec3(0.05, 0.08, 0.12), vec3(0.46, 0.52, 0.58), chev * 0.55);
-    albedo *= 0.92 + 0.14 * skin;
-    rough = 0.26;
+    float ax = abs(h.uv.x - 0.5) * 2.0; /* 0 = spine -> 1 = wingtip */
+    float vz = h.uv.y;                  /* 0 = snout -> 1 = rear trailing edge / tail */
+    vec4 skN = textureLod(uNoise3D, h.pos * 1.15 + vec3(float(h.seed) * 0.37), 0.0);
+    vec4 skFine = textureLod(uNoise3D, h.pos * 4.5, 0.0);
+    /* Subtle dermal denticle velvety micro-normal bump */
+    vec3 tng = normalize(abs(N.y) < 0.9 ? cross(N, vec3(0, 1, 0)) : cross(N, vec3(1, 0, 0)));
+    N = normalize(N + (tng * (skFine.r - 0.5) + cross(N, tng) * (skFine.g - 0.5)) * 0.16);
+    if (!belly) {
+      /* Velvety dark oceanic charcoal-indigo back */
+      vec3 darkSkin = vec3(0.032, 0.052, 0.088) * (0.88 + 0.24 * skN.r);
+      /* Iconic symmetrical creamy-white oceanic manta shoulder chevrons with organic mottled feathered edges! */
+      float edgeWob = (skN.g - 0.5) * 0.095 + (skFine.r - 0.5) * 0.025;
+      float inSp = sstep(0.055, 0.115, ax + edgeWob * 0.35);
+      float outDiag = 1.0 - sstep(0.46 - ax * 0.68, 0.55 - ax * 0.68, vz + edgeWob);
+      float leadEdge = sstep(0.04, 0.11, vz + edgeWob * 0.3);
+      float wingStop = 1.0 - sstep(0.44, 0.54, ax + edgeWob * 0.4);
+      float chevron = inSp * outDiag * leadEdge * wingStop;
+      /* Subtle pale slate band along rear trailing edge of wings */
+      float trailPale = sstep(0.78, 0.94, vz) * (1.0 - sstep(0.75, 0.95, ax)) * 0.18;
+      albedo = mix(darkSkin, vec3(0.72, 0.78, 0.82), sat(chevron * 0.82 + trailPale));
+      rough = mix(0.28, 0.34, chevron);
+    } else {
+      /* Luminous creamy-white countershaded belly with dark charcoal rear wing margin! */
+      vec3 whiteSkin = vec3(0.84, 0.87, 0.89) * (0.93 + 0.14 * skN.r);
+      float darkBorder = sstep(0.70, 0.92, vz + (skN.g - 0.5) * 0.08) + sstep(0.74, 0.94, ax) * 0.75;
+      albedo = mix(whiteSkin, vec3(0.07, 0.10, 0.14), sat(darkBorder) * 0.85);
+      /* 5 crisp paired curved dark ventral gill slits flanking the throat! */
+      float inGillX = sstep(0.055, 0.085, ax) * (1.0 - sstep(0.205, 0.245, ax));
+      float inGillZ = sstep(0.14, 0.17, vz) * (1.0 - sstep(0.41, 0.44, vz));
+      float gillPhase = fract((vz - 0.155 + ax * 0.12) * 18.5);
+      float gillSlit = exp(-pow((gillPhase - 0.5) / 0.11, 2.0)) * inGillX * inGillZ;
+      albedo = mix(albedo, vec3(0.04, 0.06, 0.09), gillSlit * 0.88);
+      /* Natural unique charcoal ventral identification spots on lower abdomen */
+      float spots = sstep(0.68, 0.78, skN.b) * sstep(0.44, 0.62, vz) * (1.0 - sstep(0.32, 0.52, ax));
+      albedo = mix(albedo, vec3(0.14, 0.17, 0.22), spots * 0.68);
+      rough = 0.24;
+    }
 
   } else if (h.mat == MAT_ABYSS_BASALT) {
     /* Layer 4: 2K Fractured Columnar Abyssal Basalt, glassy cleavage facets & mineral calcite veins */
@@ -339,25 +517,39 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
     emissive = mix(vec3(0.05, 0.58, 0.66), vec3(0.75, 0.56, 0.18), pAux) * waterline * matNoise * (0.48 + 0.32 * syncVal(6u, t));
 
   } else if (h.mat == MAT_GLACIAL_ICE) {
-    /* Layer 7: 2K Deep-Contrast Sculpted Glacial Ice Ablation Scallops, Crystal Cleavage & Bubbles! */
-    sampleTriplanarPBR(h.pos, h.norm, 7.0, 0.17, dist, 1.05, pAlb, pAO, pNrm, pRgh, pAux);
-    float frac3d = textureLod(uPlume3D, h.pos * 0.16, 0.0).a;
-    float glint = sat(pAux * 0.82 + frac3d * 0.38);
+    /* Layer 7: L2-Hot Parallax Fractured Glacial Ice + Wet Sapphire Waterline + Sparkling Snow Terraces! */
+    float bumpStr = (act == 6 && h.pos.y > -0.35) ? 1.38 : 1.05;
+    sampleTriplanarPBR(h.pos, h.norm, 7.0, 0.19, dist, bumpStr, pAlb, pAO, pNrm, pRgh, pAux);
+    /* Refracted view parallax into solid glacier interior via L2-resident uNoise3D reveals deep compressed cracks! */
+    vec3 refrDir = refract(rd, pNrm, 1.0 / 1.31);
+    float fracDeep = textureLod(uNoise3D, (h.pos + refrDir * 1.15) * 0.22, 0.0).a;
+    float fracNear = textureLod(uNoise3D, h.pos * 0.34, 0.0).g;
+    float glint = sat(pAux * 0.72 + fracDeep * 0.45 + fracNear * 0.22);
     N = pNrm;
-    matAO = pAO;
-    if (act == 6 && h.pos.y > -0.3) {
-      /* Above-water sheer-cliff Arctic Icebergs: deep azure cleaved glacier walls + crisp wind-carved snow! */
-      float snow = sstep(0.48, 0.80, N.y + (pAlb.r - 0.5) * 0.22);
-      albedo = mix(vec3(0.09, 0.32, 0.62) + vec3(0.24, 0.38, 0.48) * glint, vec3(0.86, 0.91, 0.96), snow);
-      rough = mix(pRgh, 0.56, snow);
-      sss = 0.28; sssCol = vec3(0.14, 0.58, 0.88);
+    matAO = pAO * (0.48 + 0.52 * sat(h.col.b)); /* combine 2K cavity AO with L3-SDF baked 3D cavity AO! */
+    if (act == 6 && h.pos.y > -0.35) {
+      /* Above-water Faceted Arctic Cathedral Icebergs: glassy wet cobalt waterline + cleaved sapphire crystal walls + snow caps! */
+      float wetLine = exp(-max(h.pos.y, 0.0) * 1.05);
+      /* Use geometric h.norm.y (NOT bumped N.y) so snow drapes cleanly on ledges with ZERO polka-dot blotches on vertical walls! */
+      float snow = sstep(0.56, 0.80, h.norm.y + (pAlb.r - 0.5) * 0.16) * (1.0 - wetLine * 0.90);
+      vec3 deepIce = mix(vec3(0.015, 0.145, 0.42), vec3(0.10, 0.48, 0.82), pow(glint, 1.30));
+      deepIce = mix(deepIce, vec3(0.010, 0.095, 0.28), wetLine * 0.62);
+      vec3 snowCol = vec3(0.86, 0.90, 0.96) * (0.86 + 0.16 * pAO);
+      albedo = mix(deepIce, snowCol, snow);
+      rough = mix(mix(pRgh * 0.55, 0.03, wetLine), 0.54, snow);
+      /* Crisp golden snow diamond micro-sparkles on sunlit terraces */
+      float spkH = textureLod(uNoise3D, h.pos * 4.8 + V * 0.35, 0.0).r;
+      float snowSparkle = pow(sstep(0.84, 0.98, spkH), 2.5) * snow * max(dot(N, sunDir), 0.0);
+      emissive = vec3(1.9, 1.25, 0.75) * snowSparkle * 1.1;
+      sss = mix(0.75, 0.12, snow);
+      sssCol = mix(vec3(0.06, 0.58, 0.96), vec3(0.02, 0.28, 0.70), wetLine);
     } else {
       /* Underwater sub-ice cathedral: rich royal-sapphire shadows + razor-crisp turquoise crystal edges! */
       float depth = sat(-h.pos.y / 14.0);
       albedo = mix(vec3(0.09, 0.44, 0.76), vec3(0.014, 0.095, 0.34), depth) * (0.62 + 0.58 * pAO);
       albedo += vec3(0.26, 0.58, 0.72) * pow(glint, 1.45);
       rough = mix(0.04, 0.22, glint);
-      sss = 0.55;
+      sss = 0.58;
       sssCol = mix(vec3(0.14, 0.78, 0.98), vec3(0.02, 0.20, 0.68), depth);
     }
 
@@ -429,58 +621,64 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
   float hemi = 0.5 + 0.5 * N.y;
   vec3 amb = ambCol * mix(0.32, 1.30, hemi) * ao;
   if (act == 6 && h.pos.y > -0.3) {
-    /* Rich cold indigo polar shadow fill on shadowed iceberg faces! */
-    amb = mix(vec3(0.06, 0.14, 0.28), vec3(0.32, 0.40, 0.56), hemi) * ao;
+    /* Rich deep Nordic indigo shadows + subtle emerald aurora top bounce + glossy Fresnel sky/sunset gleam on cleaved ice! */
+    vec3 aurFill = vec3(0.04, 0.24, 0.22) * max(N.y, 0.0) * 0.45;
+    amb = (mix(vec3(0.025, 0.075, 0.20), vec3(0.16, 0.26, 0.44), hemi) + aurFill) * ao;
+    vec3 rSky = reflect(rd, N);
+    float fresIce = pow(1.0 - sat(dot(N, V)), 3.2) * (1.0 - rough);
+    vec3 skyRefl = mix(vec3(0.06, 0.20, 0.38), vec3(1.10, 0.46, 0.18), pow(max(dot(rSky, sunDir), 0.0), 4.0));
+    skyRefl += vec3(0.08, 0.48, 0.36) * sstep(0.05, 0.45, rSky.y) * 0.35;
+    col += skyRefl * fresIce * 0.52;
   }
   col += albedo * (1.0 - metal) * amb + F0 * amb * (1.0 - rough) * 0.75 + emissive;
   return col;
 }
 
-/* ---- Refined Venetian-Glass Bioluminescent Organisms (60-step precision, zero apex streak!) ---- */
-vec4 evalJelly(vec3 p, vec3 c, float sc, float t, float pulse, vec3 bellCol, vec3 coreCol) {
+/* ---- Silky-Smooth Venetian-Glass Bioluminescent Medusas (pure C^inf fluid swimming phase — ZERO audio jerk!) ---- */
+vec4 evalJelly(vec3 p, vec3 c, float sc, float t, float phaseOff, float glowPulse, vec3 bellCol, vec3 coreCol) {
   vec3 q = (p - c) / sc;
   float r = length(q.xz);
   if (r > 1.45 || q.y > 1.18 || q.y < -3.6) return vec4(0.0);
 
-  float beat = sin(t * 2.1 + pulse * 1.5 - q.y * 2.0);
+  /* Pure smooth time phase for organic underwater bell contraction (never jerked by audio transients!) */
+  float beat = sin(t * 1.48 + phaseOff - q.y * 1.85);
   float ang = atan(q.z, q.x);
 
   /* Smooth closed upper dome SDF (no vertical singularity at q.y > 1!) */
   float yDom = clamp(q.y, 0.0, 1.0);
   float bellRad = sqrt(max(1.0 - yDom * yDom, 0.0)) * (1.0 + 0.11 * beat);
   bellRad += 0.04 * cos(ang * 16.0) * sstep(0.55, -0.05, q.y);
-  /* True Euclidean distance to translucent shell dome (smoothly rounded at apex!) */
   float dEll = length(vec2(r / (1.0 + 0.11 * beat), max(q.y, 0.0))) - 1.0;
   float dShell = (q.y >= 0.0) ? abs(dEll) : (abs(r - bellRad) + (-q.y) * 1.6);
   float margin = sstep(-0.20, 0.02, q.y);
   float shell = exp(-dShell * 24.0) * margin;
-  /* Crisp glowing scalloped rim highlight around bell skirt */
   float rimGlow = exp(-abs(q.y + 0.02) * 18.0) * exp(-abs(r - bellRad) * 20.0) * (0.7 + 0.3 * cos(ang * 16.0));
 
-  /* Intricate pulsing bioluminescent radial canals */
+  /* Intricate pulsing bioluminescent radial canals (gentle music-driven luminescence only!) */
   float canal = pow(0.5 + 0.5 * cos(ang * 8.0), 10.0) * exp(-abs(dEll + 0.04) * 22.0) * sstep(0.0, 0.90, q.y);
 
   /* Luminous glowing four-leaf clover internal gonads */
   vec3 gc = q - vec3(0.0, 0.36, 0.0);
   float dCore = length(gc * vec3(1.0, 1.25, 1.0)) - 0.14 * (0.85 + 0.25 * cos(ang * 4.0));
-  float core = exp(-max(dCore, 0.0) * 8.5) * (0.82 + 0.28 * sin(t * 2.8 + pulse));
+  float core = exp(-max(dCore, 0.0) * 8.5) * (0.86 + 0.26 * glowPulse + 0.14 * sin(t * 2.1 + phaseOff));
 
-  /* Delicate ruffled translucent oral ribbons & hair-thin trailing filaments */
+  /* Silky trailing ruffled oral ribbons & hair-thin trailing filaments (pure smooth current phase!) */
   float arms = 0.0;
   if (q.y < 0.32 && q.y > -3.5 && r < 1.25) {
     float sway = (0.25 - q.y) * 0.24;
-    vec2 ap = q.xz - vec2(sin(t * 1.2 + q.y * 1.5 + pulse) * sway, cos(t * 1.0 + q.y * 1.3) * sway);
+    vec2 ap = q.xz - vec2(sin(t * 0.95 + q.y * 1.45 + phaseOff) * sway, cos(t * 0.82 + q.y * 1.25 + phaseOff * 0.7) * sway);
     float ar = length(ap);
     float aang = atan(ap.y, ap.x) + q.y * 2.4;
     float rib = abs(sin(aang * 2.0)) * ar;
     float dArm = abs(rib - 0.045) + max(ar - (0.42 - 0.07 * (-q.y)), 0.0) * 3.5;
     arms = exp(-dArm * 26.0) * sstep(-3.4, -0.35, q.y) * sstep(0.32, -0.05, q.y);
     float tAng = abs(sin(atan(ap.y, ap.x) * 12.0));
-    float dTent = abs(ar - (0.76 - 0.05 * (-q.y) + 0.06 * sin(q.y * 3.2 + t * 1.8))) + tAng * 0.14;
+    float dTent = abs(ar - (0.76 - 0.05 * (-q.y) + 0.055 * sin(q.y * 3.0 + t * 1.35 + phaseOff))) + tAng * 0.14;
     arms += exp(-dTent * 34.0) * 0.48 * sstep(-3.1, -0.2, q.y) * sstep(0.06, -0.14, q.y);
   }
 
-  vec3 col = bellCol * (shell * 1.35 + rimGlow * 2.4 + arms * 0.85) + coreCol * (core * 2.2 + canal * 1.9 + arms * 0.55);
+  float lum = 0.90 + 0.24 * glowPulse;
+  vec3 col = bellCol * (shell * 1.35 + rimGlow * 2.35 * lum + arms * 0.85) + coreCol * (core * 2.15 + canal * 1.85 * lum + arms * 0.55);
   float dens = sat(shell * 0.38 + core * 0.55 + arms * 0.26);
   return vec4(col, dens);
 }
@@ -536,7 +734,7 @@ vec4 marchCreatures(vec3 ro, vec3 rd, float maxT, int act, float t, float jit) {
       for (int k = 0; k < 5; k++) {
         vec3 c = jPos[k] + vec3(1.2 * sin(t * 0.45 + float(k)), 1.0 * cos(t * 0.6 + float(k)), 0.0);
         if (length(p - c) < jSc[k] * 3.8)
-          dsum += evalJelly(p, c, jSc[k], t, bass + float(k) * 1.3, jBell[k], jCore[k]);
+          dsum += evalJelly(p, c, jSc[k], t, float(k) * 1.35, bass, jBell[k], jCore[k]);
       }
       vec3 c1 = vec3(-2.6 + 1.0 * cos(t * 0.4), -0.3 + 0.8 * sin(t * 0.55), WZ_ABYSS + 35.0);
       if (length(p - c1) < 3.4) dsum += evalCombJelly(p, c1, 1.55, t, arp);
@@ -591,7 +789,7 @@ vec4 marchCreatures(vec3 ro, vec3 rd, float maxT, int act, float t, float jit) {
           float dt = (t1 - t0) / float(S);
           for (int i = 0; i < S; i++) {
             float s = t0 + (float(i) + jit) * dt;
-            vec4 d = evalJelly(ro + rd * s, jcs[k], k == 0 ? 1.72 : 1.40, t, bass + float(k) * 2.0, jBell[k], jCore[k]);
+            vec4 d = evalJelly(ro + rd * s, jcs[k], k == 0 ? 1.72 : 1.40, t, float(k) * 2.1, bass, jBell[k], jCore[k]);
             accum += trans * d.rgb * dt * 0.82;
             trans *= exp(-d.a * dt * 0.28);
           }
@@ -701,7 +899,7 @@ vec4 marchAtmosphere(vec3 ro, vec3 rd, float maxT, int act, float t, float jit) 
   /* Crisp, high-contrast Volumetric RT-Shadowed Sunbeams + Dancing 3D Caustic Light Curtains! */
   if (act == 0 || act == 1 || act == 5) {
     float marchEnd = min(maxT, 56.0);
-    int STEPS = (act == 5) ? 36 : ((act == 1) ? 20 : 26);
+    int STEPS = (act == 5) ? 26 : ((act == 1) ? 20 : 26);
     float dt = marchEnd / float(STEPS);
     float phase = hgPhase(dot(rd, sunDir), 0.80) * 1.48 + 0.10;
     vec3 scat = vec3(0.0);
@@ -730,7 +928,7 @@ vec4 marchAtmosphere(vec3 ro, vec3 rd, float maxT, int act, float t, float jit) 
   return vec4(0.0, 0.0, 0.0, 1.0);
 }
 
-/* ---- Living Underwater Medium: 3D World-Space DDA Marine Snow, Plankton, Micro-Bubbles & Light Halos ---- */
+/* ---- Organic Blue Planet II Suspended Underwater Medium: Optical Bokeh Orbs, Current-Stretched Flocculates & Rising Bubble Chains ---- */
 vec3 evalWaterLife(vec3 ro, vec3 rd, float volT, int act, float t, vec3 sunDir, vec3 sunCol, vec3 sigma) {
   vec3 acc = vec3(0.0);
   vec3 rds = vec3(
@@ -741,13 +939,20 @@ vec3 evalWaterLife(vec3 ro, vec3 rd, float volT, int act, float t, vec3 sunDir, 
   vec3 invRd = 1.0 / rds;
   vec3 stp = sign(rds);
 
-  /* 3 World-Space Parallax Scales (macro close bokeh, mid-field marine snow/plankton, far rising bubbles) */
-  const float cellSzs[3] = float[3](0.85, 1.75, 3.20);
-  const int   maxStps[3] = int[3](7, 9, 7);
-  const float minTs[3]   = float[3](0.9, 2.2, 5.5);
-  const float maxTs[3]   = float[3](6.2, 16.5, 27.0);
+  /* Orthonormal ray screen basis for anisotropic stretched marine-snow wisps & lens bokeh */
+  vec3 rRight = normalize(abs(rd.y) < 0.95 ? cross(rd, vec3(0.0, 1.0, 0.0)) : cross(rd, vec3(1.0, 0.0, 0.0)));
+  vec3 rUp = cross(rRight, rd);
 
-  float sunFwd = 0.45 + 1.85 * pow(max(dot(rd, sunDir), 0.0), 3.0);
+  /* 3 World-Space Parallax Scales:
+   *   L=0: Close defocused underwater optical bokeh orbs (huge soft translucent size variation!)
+   *   L=1: Mid-field organic current-stretched marine-snow flocculates & multi-bubble helical chains!
+   *   L=2: Distant subtle sunlit planktonic mist wisps & deep rising streams */
+  const float cellSzs[3] = float[3](0.92, 1.85, 3.40);
+  const int   maxStps[3] = int[3](6, 9, 6);
+  const float minTs[3]   = float[3](0.65, 2.2, 6.0);
+  const float maxTs[3]   = float[3](4.8, 16.5, 26.0);
+
+  float sunFwd = 0.28 + 2.40 * pow(max(dot(rd, sunDir), 0.0), 3.5);
 
   for (int L = 0; L < 3; L++) {
     float cs = cellSzs[L];
@@ -755,10 +960,10 @@ vec3 evalWaterLife(vec3 ro, vec3 rd, float volT, int act, float t, vec3 sunDir, 
     float tEnd = min(volT, maxTs[L]);
     if (tEnd <= tStart) continue;
 
-    /* Gentle organic ocean drift / thermal updraft / marine snow fall locked to world space */
-    vec3 drift = (act == 3) ? vec3(0.0, -t * 0.42, 0.0) :
-                 (act == 5) ? vec3(sin(t * 0.2) * 0.35, -t * 0.09, cos(t * 0.18) * 0.35) :
-                              vec3(sin(t * 0.16) * 0.45, t * 0.08, 0.0);
+    /* Gentle organic ocean current sway / volcanic thermal updraft / slow marine-snow settling */
+    vec3 drift = (act == 3) ? vec3(0.18 * sin(t * 0.35), -t * 0.44, 0.14 * cos(t * 0.30)) :
+                 (act == 5) ? vec3(sin(t * 0.18) * 0.38, -t * 0.07, cos(t * 0.16) * 0.38) :
+                              vec3(sin(t * 0.14) * 0.55, t * 0.065, cos(t * 0.11) * 0.25);
 
     vec3 p0 = (ro + rd * tStart + drift) / cs;
     vec3 cell = floor(p0);
@@ -769,62 +974,114 @@ vec3 evalWaterLife(vec3 ro, vec3 rd, float volT, int act, float t, vec3 sunDir, 
       if (st >= maxStps[L]) break;
       uvec3 uc = uvec3(ivec3(cell) + 32768 + L * 4096);
       vec3 h3 = hash33(uc);
+      vec3 h4 = hash33(uc + uvec3(17u, 53u, 97u));
 
-      /* Fine delicate natural marine snow & plankton motes (no oversized white snowballs!) */
-      float thresh = (L == 0) ? 0.62 : ((L == 1) ? 0.46 : 0.54);
+      float thresh = (L == 0) ? 0.68 : ((L == 1) ? 0.44 : 0.58);
       if (h3.x > thresh) {
-        vec3 wob = vec3(sin(t * 0.9 + h3.y * TAU), cos(t * 0.75 + h3.z * TAU), sin(t * 0.8 + h3.x * TAU)) * 0.10;
-        vec3 sp = (cell + 0.16 + 0.68 * h3 + wob) * cs - drift;
-        if (sp.y < -0.15) {
+        vec3 wob = vec3(sin(t * 0.72 + h3.y * TAU), cos(t * 0.58 + h3.z * TAU), sin(t * 0.64 + h4.x * TAU)) * 0.14;
+        vec3 sp = (cell + 0.14 + 0.72 * h3 + wob) * cs - drift;
+        /* In Act IV Halocline, keep upper water ultra-clear & concentrate flocculate sediment near the brine interface! */
+        bool validY = (act == 4) ? (sp.y < 1.6 && sp.y > -2.6) : (sp.y < -0.18);
+        if (validY) {
           float proj = dot(sp - ro, rd);
           if (proj > tStart && proj < tEnd) {
-            float d = length((ro + rd * proj) - sp);
-            /* Subtle fine ocean plankton specks + gentle soft near-lens bokeh */
-            float rad = (L == 0) ? mix(0.011, 0.0055, smoothstep(1.0, 5.5, proj)) :
-                        (L == 1) ? (0.0075 + 0.009 * h3.y) : (0.014 + 0.014 * h3.z);
-            float speck = exp(-(d * d) / (rad * rad));
-            if (speck > 0.015) {
-              float fade = smoothstep(tStart, tStart + 0.9, proj) * smoothstep(tEnd, tEnd - 1.6, proj);
+            vec3 off = (ro + rd * proj) - sp;
+            float ox = dot(off, rRight), oy = dot(off, rUp);
+            float speck = 0.0;
+
+            if (L == 0) {
+              /* Soft defocused near-lens underwater optical bokeh discs (4x-8x size variance, gentle translucent edge!) */
+              float coc = smoothstep(4.4, 0.75, proj);
+              float rad = mix(0.008, 0.056, coc) * (0.45 + 1.15 * pow(h4.y, 1.9));
+              float d = length(vec2(ox, oy));
+              if (d < rad * 1.15) {
+                float disc = smoothstep(rad, rad * 0.30, d);
+                float edgeRing = exp(-pow((d - rad * 0.78) / (rad * 0.24), 2.0)) * 0.35;
+                /* Soften brightness inversely with disc area so bokeh orbs glow gently like real lens defocus */
+                float areaDim = 1.0 / (1.0 + coc * 4.2);
+                speck = (disc * 0.72 + edgeRing) * areaDim;
+              }
+            } else {
+              /* Anisotropic current-stretched organic marine-snow flocculates & fibrous wisps (NOT round air dust!) */
+              float ang = h4.x * TAU + 0.35 * sin(t * 0.45 + h3.y * 6.0);
+              float ca = cos(ang), sa = sin(ang);
+              float lx =  ca * ox + sa * oy;
+              float ly = -sa * ox + ca * oy;
+              /* Huge natural marine-snow size variation (tiny translucent micro-silt -> larger wispy organic flakes!) */
+              float sizeScale = 0.35 + 2.65 * pow(h4.y, 2.85);
+              float stretch = (act == 5) ? (1.4 + 1.4 * h4.z) : (1.7 + 2.6 * h4.z);
+              float baseR = (L == 1 ? 0.0065 : 0.0115) * sizeScale;
+              vec2 q = vec2(lx / (baseR * stretch), ly / baseR);
+              float q2 = dot(q, q);
+              if (q2 < 3.6) {
+                /* Irregular organic floccule breakup so each wisp has a unique natural silhouette */
+                float wisp = 0.55 + 0.45 * sin(q.x * 3.8 + h4.z * 9.0) * cos(q.y * 3.2 + h3.z * 7.0);
+                speck = exp(-q2 * 1.15) * wisp;
+                if (act == 5 && h4.z > 0.72) {
+                  /* Sparkling tumbling frazil-ice platelet glint in Cryosphere */
+                  float flash = pow(0.5 + 0.5 * sin(t * (3.5 + 4.5 * h4.x) + h3.y * TAU), 12.0);
+                  speck *= 1.0 + 3.2 * flash;
+                }
+              }
+            }
+
+            if (speck > 0.012) {
+              float fade = smoothstep(tStart, tStart + 0.85, proj) * smoothstep(tEnd, tEnd - 1.8, proj);
               vec3 ext = exp(-sigma * proj);
               vec3 mCol;
               if (act == 0 || act == 1 || act == 5) {
                 float sh = traceShadow(sp, sunDir, 0.1, 45.0);
-                float caust = 0.55 + 0.85 * textureLod(uCaustic, sp.xz * 0.08, 0.0).g;
-                vec3 lit = (act == 5) ? vec3(0.72, 0.95, 1.0) : vec3(0.84, 0.94, 0.80);
-                mCol = mix(vec3(0.04, 0.15, 0.24), lit * sunCol * 0.34 * caust * sunFwd, sh);
+                float caust = 0.45 + 0.95 * textureLod(uCaustic, sp.xz * 0.08, 0.0).g;
+                /* Submerged aqua-tinted flakes (muted teal in shadow, sunlit golden-cyan forward scatter in shafts) */
+                vec3 shadCol = (act == 5) ? vec3(0.02, 0.10, 0.22) : vec3(0.02, 0.11, 0.17);
+                vec3 litCol  = (act == 5) ? vec3(0.52, 0.88, 1.0) : vec3(0.68, 0.86, 0.78);
+                mCol = mix(shadCol, litCol * sunCol * 0.24 * caust * sunFwd, sh);
               } else if (act == 3) {
-                float hot = step(0.84, h3.z);
-                mCol = mix(vec3(0.24, 0.18, 0.14), vec3(2.2, 0.66, 0.12), hot);
+                float hot = step(0.86, h4.z);
+                mCol = mix(vec3(0.14, 0.11, 0.09), vec3(2.4, 0.68, 0.12), hot);
+              } else if (act == 4) {
+                float iface = exp(-abs(sp.y) * 1.35);
+                mCol = mix(vec3(0.06, 0.24, 0.30), vec3(0.14, 0.76, 0.84), iface * (0.4 + 0.6 * h4.z));
               } else {
-                float bio = step(0.82, h3.z);
-                mCol = mix(vec3(0.11, 0.30, 0.44), mix(vec3(0.16, 0.92, 1.35), vec3(1.05, 0.30, 1.15), h3.y), bio);
+                /* Twilight: delicate bioluminescent copepod flickers + faint organic wisps (never dry white dust!) */
+                float bio = step(0.80, h4.z);
+                float tw = 0.55 + 0.45 * sin(t * 2.4 + h3.y * TAU);
+                mCol = mix(vec3(0.04, 0.13, 0.24), mix(vec3(0.12, 0.88, 1.35), vec3(0.98, 0.26, 1.15), h3.y) * tw, bio);
               }
-              acc += mCol * speck * ext * fade * (L == 0 ? 0.34 : 0.48);
+              float alphaW = (L == 0) ? 0.30 : ((L == 1) ? 0.42 : 0.34);
+              acc += mCol * speck * ext * fade * alphaW;
             }
           }
         }
       }
 
-      /* Rising silvery micro-bubble streams in Acts 0, 1 & 4 (layer 1) */
-      if (L == 1 && (act == 0 || act == 1 || act == 4) && h3.y > 0.78) {
-        float rise = fract(h3.z + t * (0.36 + 0.24 * h3.x));
-        vec3 bp = vec3(
-          (cell.x + 0.2 + 0.6 * h3.x) * cs + 0.09 * sin(t * 4.2 + rise * TAU + h3.z * 12.0),
-          (cell.y + rise) * cs - drift.y,
-          (cell.z + 0.2 + 0.6 * h3.z) * cs + 0.09 * cos(t * 3.8 + rise * TAU)
-        );
-        if (bp.y < -0.15) {
-          float proj = dot(bp - ro, rd);
-          if (proj > tStart && proj < tEnd) {
-            float d = length((ro + rd * proj) - bp);
-            float br = 0.010 + 0.011 * h3.x;
-            /* Crisp tiny silvery hollow-rim bubble + bright specular glint! */
-            float rim = exp(-pow((d - br * 0.72) / (br * 0.38), 2.0));
-            float core = exp(-(d * d) / (br * br * 0.8)) * 0.25;
-            if (rim + core > 0.02) {
-              float fade = smoothstep(tStart, tStart + 0.9, proj) * smoothstep(tEnd, tEnd - 1.5, proj);
-              vec3 bCol = (act == 4) ? vec3(0.32, 0.95, 1.15) : vec3(0.75, 0.94, 1.0);
-              acc += bCol * (rim * 0.72 + core) * exp(-sigma * proj) * fade * 0.56;
+      /* Clustered Multi-Bubble Helical Rising Streams (3 variably-sized wobbling bubbles per stream!) */
+      if (L == 1 && (act == 0 || act == 1 || act == 4) && h3.y > 0.79) {
+        float baseRise = fract(h3.z + t * (0.34 + 0.22 * h3.x));
+        for (int bi = 0; bi < 3; bi++) {
+          float bf = float(bi);
+          float rise = fract(baseRise + bf * 0.17 + h4.x * 0.05);
+          vec3 bp = vec3(
+            (cell.x + 0.2 + 0.6 * h3.x) * cs + (0.08 + 0.03 * bf) * sin(t * 3.8 + rise * TAU + bf * 1.9 + h3.z * 10.0),
+            (cell.y + rise) * cs - drift.y,
+            (cell.z + 0.2 + 0.6 * h3.z) * cs + (0.08 + 0.03 * bf) * cos(t * 3.4 + rise * TAU + bf * 1.4)
+          );
+          if (bp.y < -0.15) {
+            float proj = dot(bp - ro, rd);
+            if (proj > tStart && proj < tEnd) {
+              vec3 boff = (ro + rd * proj) - bp;
+              float bx = dot(boff, rRight), by = dot(boff, rUp);
+              float d = length(vec2(bx, by));
+              /* Lead bubble larger, trailing bubbles progressively smaller */
+              float br = (0.015 - 0.0038 * bf) * (0.75 + 0.55 * hash11(h3.x * 19.0 + bf));
+              if (d < br * 1.45) {
+                /* Authentic hollow total-internal-reflection ring + bright sunward top crescent glint! */
+                float rim = exp(-pow((d - br * 0.74) / (br * 0.30), 2.0));
+                float topGlint = exp(-dot(vec2(bx, by - br * 0.42), vec2(bx, by - br * 0.42)) / (br * br * 0.22));
+                float fade = smoothstep(tStart, tStart + 0.9, proj) * smoothstep(tEnd, tEnd - 1.5, proj);
+                vec3 bCol = (act == 4) ? vec3(0.28, 0.92, 1.15) : vec3(0.70, 0.93, 1.0);
+                acc += bCol * (rim * 0.58 + topGlint * 1.25) * exp(-sigma * proj) * fade * 0.48;
+              }
             }
           }
         }
@@ -1016,12 +1273,13 @@ void main() {
         vec3 ra, rn; float rr;
         reflCol = shadeHitDirect(rh, reflD, act, t, rng, ra, rr, rn);
       }
-      vec3 deepSea = vec3(0.008, 0.075, 0.145);
+      vec3 deepSea = vec3(0.005, 0.048, 0.115);
       col = mix(deepSea, reflCol, F);
-      float sunGlint = pow(max(dot(reflD, sunDir), 0.0), 160.0);
-      col += vec3(5.5, 3.1, 1.2) * sunGlint;
-      float fog = 1.0 - exp(-planeT * 0.0038);
-      col = mix(col, vec3(0.45, 0.30, 0.24), fog * 0.55);
+      float sunGlint = pow(max(dot(reflD, sunDir), 0.0), 190.0);
+      col += vec3(5.2, 2.5, 0.85) * sunGlint;
+      float fog = 1.0 - exp(-planeT * 0.0032);
+      vec3 fogCol = mix(vec3(0.045, 0.085, 0.185), vec3(0.55, 0.24, 0.12), pow(max(dot(rd, sunDir), 0.0), 3.0));
+      col = mix(col, fogCol, fog * 0.52);
       primaryNorm = N;
     }
 
@@ -1060,8 +1318,9 @@ void main() {
       vec3 bgFog = ambCol * mix(0.35, 1.55, sat(rd.y * 0.5 + 0.5));
       col = col * ext + bgFog * (1.0 - ext);
     } else {
-      float fog = 1.0 - exp(-hit.t * 0.0032);
-      col = mix(col, vec3(0.48, 0.34, 0.28), fog * 0.52);
+      float fog = 1.0 - exp(-hit.t * 0.0028);
+      vec3 fogCol = mix(vec3(0.045, 0.090, 0.195), vec3(0.52, 0.24, 0.14), pow(max(dot(rd, sunDir), 0.0), 3.0));
+      col = mix(col, fogCol, fog * 0.48);
     }
 
   } else {
@@ -1070,7 +1329,7 @@ void main() {
     } else {
       float upg = sat(rd.y * 0.55 + 0.45);
       col = ambCol * mix(0.28, 1.55, upg);
-      float sunGl = pow(max(dot(rd, sunDir), 0.0), 10.0);
+      float sunGl = pow(max(dot(rd, sunDir), 0.0), 10.0) * sstep(-0.02, 0.22, rd.y);
       col += sunCol * exp(-sigma * max(-ro.y, 1.0) * 1.4) * sunGl * (act == 2 || act == 3 ? 0.06 : 0.22);
     }
   }

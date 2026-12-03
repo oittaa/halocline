@@ -317,18 +317,18 @@ void getCamera(float t, out vec3 ro, out vec3 ta, out float fov, out float focDi
     focDist = 16.0;
     aper = 0.012;
   } else if (act == 4) {
-    /* ACT V HALOCLINE (120-142.5s): Ultra-low skim over the Brine Mirror Lake -> Plunge through Halocline! */
+    /* ACT V HALOCLINE (120-142.5s): Guaranteed collision-free skim over Brine Mirror Lake -> Plunge through Halocline! */
     float u = (t - 120.0) / 22.5;
     float ang = mix(-2.25, 0.85, sstep(0.0, 0.82, u));
-    float rad = mix(16.5, 5.0, sstep(0.0, 0.88, u));
-    float y = mix(3.4, 0.45, sstep(0.0, 0.72, u));
-    y = mix(y, -2.5, sstep(0.82, 0.98, u));
+    float rad = mix(14.2, 6.8, sstep(0.0, 0.88, u));
+    float y = mix(3.4, 0.72, sstep(0.0, 0.72, u));
+    y = mix(y, -2.4, sstep(0.82, 0.98, u));
     ro = vec3(cos(ang) * rad, y, WZ_BRINE + sin(ang) * rad);
-    vec3 aimAbove = vec3(-cos(ang) * 4.0, mix(2.4, 0.45, sstep(0.0, 0.75, u)), WZ_BRINE - sin(ang) * 4.0);
-    vec3 aimBelow = vec3(0.0, -3.2, WZ_BRINE + 4.0);
+    vec3 aimAbove = vec3(-cos(ang) * 3.2, mix(2.5, 1.05, sstep(0.0, 0.75, u)), WZ_BRINE - sin(ang) * 3.2);
+    vec3 aimBelow = vec3(0.0, -3.1, WZ_BRINE + 4.0);
     ta = mix(aimAbove, aimBelow, sstep(0.82, 0.96, u));
-    fov = 50.0;
-    focDist = 15.0;
+    fov = 52.0;
+    focDist = 14.0;
     aper = 0.014;
   } else if (act == 5) {
     /* ACT VI CRYOSPHERE (142.5-168.75s, DROP 2 CLIMAX): Soaring Sub-Ice Polar Cathedral -> Sunlit Lead Ascent */
@@ -347,15 +347,15 @@ void getCamera(float t, out vec3 ro, out vec3 ta, out float fov, out float focDi
     focDist = 16.0;
     aper = 0.010;
   } else {
-    /* ACT VII EMERGENCE (168.75-180.0s): Burst out through Arctic surface -> Panoramic Glacial Fjord Horizon! */
+    /* ACT VII EMERGENCE (168.75-180.0s): Burst out through Arctic surface -> Panoramic Glacial Fjord, Sunset Clouds & Aurora! */
     float u = sat((t - 168.75) / 11.25);
-    float z = mix(52.0, 78.0, sstep(0.0, 1.0, u));
-    float y = mix(-1.8, 7.2, sstep(0.0, 0.50, u)) + 1.8 * sstep(0.50, 1.0, u);
-    ro = vec3(iceCenterX(52.0) * (1.0 - u) + 2.5 * sin(u * 1.4), y, WZ_ICE + z);
-    ta = vec3(1.5 * cos(u * 1.2), mix(2.2, 5.2, sstep(0.15, 0.9, u)), WZ_ICE + z + 80.0);
-    fov = 50.0;
-    focDist = 65.0;
-    aper = 0.005;
+    float z = mix(52.0, 76.0, sstep(0.0, 1.0, u));
+    float y = mix(-1.8, 7.8, sstep(0.0, 0.44, u)) + 2.4 * sstep(0.44, 1.0, u);
+    ro = vec3(iceCenterX(52.0) * (1.0 - u) + 2.4 * sin(u * 1.4), y, WZ_ICE + z);
+    ta = vec3(2.2 * cos(u * 1.1), mix(4.0, 17.5, sstep(0.10, 0.86, u)), WZ_ICE + z + 82.0);
+    fov = 54.0;
+    focDist = 68.0;
+    aper = 0.004;
   }
 }
 
