@@ -1,0 +1,13 @@
+build/
+shots*/
+export*/
+*.png
+*.wav
+*.mp4
+*.bin
+*.spv
+src/shaders_packed.h
+__pycache__/
+music_options/*/opt_*
+!music_options/*/opt_*.c
+!music_options/*/opt_*.json

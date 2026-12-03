@@ -1,0 +1,65 @@
+/* bake_noise.comp — Precomputes 128^3 tileable 3D Perlin-Worley + ridge + cellular volume
+ * used for organic micro-relief, underwater marine snow turbulence, glacial fracture planes,
+ * hydrothermal plume billowing, and bioluminescent venation. */
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+float tileHash(ivec3 p, int per) {
+  ivec3 q = ((p % per) + per) % per;
+  uint h = pcgHash(uint(q.x) ^ pcgHash(uint(q.y) ^ pcgHash(uint(q.z) + uint(per) * 73u)));
+  return float(h) * (1.0 / 4294967296.0);
+}
+
+vec3 tileHash3(ivec3 p, int per) {
+  ivec3 q = ((p % per) + per) % per;
+  uint h = pcgHash(uint(q.x) ^ pcgHash(uint(q.y) ^ pcgHash(uint(q.z) + uint(per) * 193u)));
+  uint h2 = pcgHash(h + 17u);
+  uint h3 = pcgHash(h2 + 31u);
+  return vec3(h, h2, h3) * (1.0 / 4294967296.0);
+}
+
+float tileValue(vec3 u, int per) {
+  vec3 p = u * float(per);
+  ivec3 i = ivec3(floor(p));
+  vec3 f = fract(p);
+  vec3 w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  float c000 = tileHash(i + ivec3(0,0,0), per), c100 = tileHash(i + ivec3(1,0,0), per);
+  float c010 = tileHash(i + ivec3(0,1,0), per), c110 = tileHash(i + ivec3(1,1,0), per);
+  float c001 = tileHash(i + ivec3(0,0,1), per), c101 = tileHash(i + ivec3(1,0,1), per);
+  float c011 = tileHash(i + ivec3(0,1,1), per), c111 = tileHash(i + ivec3(1,1,1), per);
+  return mix(
+    mix(mix(c000, c100, w.x), mix(c010, c110, w.x), w.y),
+    mix(mix(c001, c101, w.x), mix(c011, c111, w.x), w.y), w.z);
+}
+
+float tileWorley(vec3 u, int per) {
+  vec3 p = u * float(per);
+  ivec3 i = ivec3(floor(p));
+  vec3 f = fract(p);
+  float md = 4.0;
+  for (int dz = -1; dz <= 1; dz++)
+  for (int dy = -1; dy <= 1; dy++)
+  for (int dx = -1; dx <= 1; dx++) {
+    ivec3 o = ivec3(dx, dy, dz);
+    vec3 r = vec3(o) + tileHash3(i + o, per) - f;
+    md = min(md, dot(r, r));
+  }
+  return 1.0 - sat(sqrt(md));
+}
+
+void main() {
+  ivec3 id = ivec3(gl_GlobalInvocationID);
+  if (any(greaterThanEqual(id, ivec3(256)))) return;
+  vec3 u = (vec3(id) + 0.5) / 256.0;
+
+  /* R: tileable multi-octave fBM (0..1) */
+  float fbm = 0.50 * tileValue(u, 4) + 0.25 * tileValue(u, 8) + 0.14 * tileValue(u, 16) + 0.11 * tileValue(u, 32);
+  /* G: Perlin-Worley billow (high contrast cloud/plume billows) */
+  float w1 = tileWorley(u, 5), w2 = tileWorley(u, 10), w3 = tileWorley(u, 20);
+  float pw = sat(mix(fbm, w1 * 0.62 + w2 * 0.26 + w3 * 0.12, 0.65));
+  /* B: sharp cellular fracture / coral polyp ridge */
+  float ridge = 1.0 - abs(w2 * 2.0 - 1.0);
+  /* A: fine high-frequency detail */
+  float fine = 0.6 * tileValue(u, 24) + 0.4 * w3;
+
+  imageStore(imgNoise3D, id, vec4(fbm, pw, ridge, fine));
+}

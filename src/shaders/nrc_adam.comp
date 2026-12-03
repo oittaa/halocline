@@ -1,0 +1,45 @@
+/* nrc_adam.comp — FP32 Adam optimizer + EMA weights update for Neural Radiance Cache. */
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) buffer W32 { float w[]; };
+layout(std430, binding = 1) buffer M32 { float m[]; };
+layout(std430, binding = 2) buffer V32 { float v[]; };
+layout(std430, binding = 3) buffer G32 { float g[]; };
+layout(std430, binding = 4) buffer BW  { float bw[]; };
+layout(std430, binding = 5) buffer BM  { float bm[]; };
+layout(std430, binding = 6) buffer BV  { float bv[]; };
+layout(std430, binding = 7) buffer BG  { float bg[]; };
+layout(std430, binding = 8) writeonly buffer B16  { float16_t b16[]; };
+layout(std430, binding = 9) buffer E32 { float e[]; };
+layout(std430, binding = 10) buffer BE { float be[]; };
+layout(std430, binding = 11) writeonly buffer B16E { float16_t b16e[]; };
+
+layout(push_constant) uniform PC {
+  uint nw; float lr, b1, b2, eps, c1, c2, inv_scale, ema;
+} pc;
+
+void adamStep(inout float p, inout float m_, inout float v_, float gr) {
+  if (isnan(gr) || isinf(gr)) gr = 0.0;
+  gr = clamp(gr * pc.inv_scale, -1e4, 1e4);
+  m_ = pc.b1 * m_ + (1.0 - pc.b1) * gr;
+  v_ = pc.b2 * v_ + (1.0 - pc.b2) * gr * gr;
+  p = clamp(p - pc.lr * (m_ * pc.c1) / (sqrt(max(v_ * pc.c2, 0.0)) + pc.eps), -4.0, 4.0);
+}
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i < pc.nw) {
+    float p = w[i], m_ = m[i], v_ = v[i];
+    adamStep(p, m_, v_, g[i]);
+    w[i] = p; m[i] = m_; v[i] = v_; g[i] = 0.0;
+    e[i] = mix(e[i], p, pc.ema);
+  }
+  if (i < 320u) {
+    float p = bw[i], m_ = bm[i], v_ = bv[i];
+    adamStep(p, m_, v_, bg[i]);
+    bw[i] = p; bm[i] = m_; bv[i] = v_; bg[i] = 0.0;
+    b16[i] = float16_t(p);
+    float q = mix(be[i], p, pc.ema);
+    be[i] = q;
+    b16e[i] = float16_t(q);
+  }
+}

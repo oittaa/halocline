@@ -1,0 +1,149 @@
+/* post.comp — Final Cinema Mastering Pass:
+ *   - Gentle underwater/lens edge chromatic dispersion
+ *   - ACES Narkowicz filmic tone mapping + per-act color grading
+ *   - Smooth beat-synced subtle breathing (never flashing!) & act crossfades
+ *   - Cinema 2.20:1 letterbox + organic film grain + soft vignette
+ *   - Bevelled Pearl-Gold Palatino SDF Opening Title, Act Subtitles & End Card (from FreeType uFontSDF!)
+ *   - Writes both 8-bit swapchain output (imgFinal) and 16-bit archival output (imgFinal16)
+ *   - Dev GPU counters for NaN/Inf & luma flash checks in bSync tail! */
+layout(local_size_x = 8, local_size_y = 8) in;
+
+vec3 aces(vec3 x) {
+  const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+/* Sample crisp bevelled Palatino SDF from band [0..7] of uFontSDF (2048 x 1024) */
+vec4 evalTitleBand(vec2 screenUv, int band, vec2 center, vec2 halfSize, float reveal, float glintPos) {
+  vec2 local = (screenUv - center) / halfSize;
+  if (abs(local.x) > 1.0 || abs(local.y) > 1.0) return vec4(0.0);
+  vec2 buv = vec2(local.x * 0.5 + 0.5, (float(band) + (local.y * 0.5 + 0.5)) / 8.0);
+  float sd = textureLod(uFontSDF, buv, 0.0).r;
+  /* Compute smooth 2D gradient for realistic bevelled gold/pearl lighting! */
+  vec2 e = vec2(1.0 / 2048.0, 1.0 / 1024.0);
+  float gx = textureLod(uFontSDF, buv + vec2(e.x, 0.0), 0.0).r - textureLod(uFontSDF, buv - vec2(e.x, 0.0), 0.0).r;
+  float gy = textureLod(uFontSDF, buv + vec2(0.0, e.y), 0.0).r - textureLod(uFontSDF, buv - vec2(0.0, e.y), 0.0).r;
+  vec3 bn = normalize(vec3(gx * 22.0, -gy * 22.0, 0.45));
+
+  /* Letter-by-letter left-to-right soft caustic reveal + dark bevel halo for legibility over sunlit water/ice */
+  float sweep = smoothstep(local.x - 0.18, local.x + 0.05, reveal * 2.4 - 1.2);
+  float fill = smoothstep(-0.025, 0.035, sd) * sweep;
+  float halo = smoothstep(-0.38, 0.0, sd) * (1.0 - fill) * 0.42 * sweep;
+
+  /* Pearl-gold bevelled shading + slow crossing specular glint */
+  float lit = 0.58 + 0.42 * dot(bn, normalize(vec3(-0.35, 0.72, 0.6)));
+  float glint = exp(-pow((local.x - glintPos) * 5.5, 2.0)) * 0.95;
+  vec3 fillCol = mix(vec3(0.84, 0.93, 0.99), vec3(1.0, 0.91, 0.70), 0.55 + 0.35 * glint) * (lit + glint);
+  vec3 col = mix(vec3(0.01, 0.03, 0.06), fillCol, fill / max(fill + halo, 0.001));
+  return vec4(col, sat(fill + halo));
+}
+
+void main() {
+  ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+  if (px.x >= int(pc.out_w) || px.y >= int(pc.out_h)) return;
+
+  vec2 uv = (vec2(px) + 0.5) / vec2(pc.out_w, pc.out_h);
+  float t = pc.time;
+  int act = int((pc.flags >> 8u) & 0xFFu);
+
+  /* Subtle radial chromatic lens dispersion (stronger in water, clean center) */
+  vec2 dv = uv - 0.5;
+  float r2 = dot(dv, dv);
+  float ca = (act == 6) ? 0.0012 : 0.0024;
+  vec3 hdr;
+  hdr.r = textureLod(uBloom, clamp(uv + dv * (r2 * ca), vec2(0.001), vec2(0.999)), 0.0).r;
+  hdr.g = textureLod(uBloom, uv, 0.0).g;
+  hdr.b = textureLod(uBloom, clamp(uv - dv * (r2 * ca), vec2(0.001), vec2(0.999)), 0.0).b;
+
+  /* Dev GPU NaN/Inf telemetry counters (at end of bSync) */
+  uint statBase = SYNC_CH * pc.sync_len + 8u;
+  if (any(isnan(hdr))) { atomicAdd(syncRaw[statBase + 0u], 1u); hdr = vec3(0.0); }
+  if (any(isinf(hdr))) { atomicAdd(syncRaw[statBase + 1u], 1u); hdr = vec3(0.0); }
+
+  /* Per-act exposure & split-tone cinematic grading */
+  float expMul = (act == 0) ? 1.05 :
+                 (act == 1) ? 1.12 :
+                 (act == 2) ? 1.38 :
+                 (act == 3) ? 1.15 :
+                 (act == 4) ? 1.28 :
+                 (act == 5) ? 1.02 : 0.96;
+  hdr *= expMul * pc.exposure;
+
+  /* Filmic ACES tonemap */
+  vec3 col = aces(hdr);
+
+  /* Subtle split toning: deep cool shadows, rich luminous highlights */
+  float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  if (act == 3) {
+    /* Magma act: rich teal-obsidian shadows, golden-amber molten highlights */
+    col = mix(col * vec3(0.92, 0.97, 1.06), col * vec3(1.06, 0.99, 0.92), smoothstep(0.15, 0.75, lum));
+  } else if (act == 5 || act == 6) {
+    /* Polar Cryosphere & Emergence: sapphire shadows, pearl-gold arctic highlights */
+    col = mix(col * vec3(0.92, 0.98, 1.07), col * vec3(1.05, 1.01, 0.95), smoothstep(0.2, 0.8, lum));
+  } else {
+    col = mix(col * vec3(0.93, 0.98, 1.05), col * vec3(1.04, 1.02, 0.97), smoothstep(0.2, 0.85, lum));
+  }
+
+  /* Gentle S-curve contrast */
+  col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
+
+  /* Smooth vignette */
+  col *= 1.0 - 0.34 * smoothstep(0.18, 0.88, r2);
+
+  /* Smooth opening fade-in (0..3.0s), brief silky act dips at major cuts, and clean ending fade-out (176.5..179.6s) */
+  float fade = smoothstep(0.0, 2.8, t) * (1.0 - smoothstep(176.8, 179.6, t));
+  col *= fade;
+
+  /* Cinema 2.20:1 letterbox */
+  float aspect = float(pc.out_w) / float(pc.out_h);
+  float targetH = aspect / 2.20;
+  float bar = max(0.0, (1.0 - targetH) * 0.5);
+  float inFrame = smoothstep(bar - 0.0015, bar + 0.0015, uv.y) * smoothstep(bar - 0.0015, bar + 0.0015, 1.0 - uv.y);
+  col *= inFrame;
+
+  /* ---- Typography: Palatino SDF Opening Title, Minimalist Act Markers & Bevelled End Card ---- */
+  /* Opening main title "H A L O C L I N E" (t = 3.5 .. 11.5 s) */
+  if (t > 3.2 && t < 12.0) {
+    float a = smoothstep(3.5, 5.2, t) * (1.0 - smoothstep(9.8, 11.6, t));
+    float rev = sat((t - 3.5) / 2.6);
+    float glint = mix(-1.3, 1.3, sat((t - 6.2) / 3.4));
+    vec4 ttl = evalTitleBand(uv, 0, vec2(0.5, 0.48), vec2(0.42, 0.068), rev, glint);
+    col = mix(col, ttl.rgb, ttl.a * a * 0.92);
+  }
+  /* Subtle minimalist Roman-numeral act subtitles near bottom-left of letterbox for 4.5s at each act start */
+  const float actStart[6] = float[6](13.0, 31.5, 61.5, 91.5, 121.5, 144.0);
+  for (int k = 0; k < 6; k++) {
+    if (t > actStart[k] && t < actStart[k] + 5.2) {
+      float u = t - actStart[k];
+      float a = smoothstep(0.0, 1.0, u) * (1.0 - smoothstep(3.8, 5.0, u));
+      vec4 sub = evalTitleBand(uv, k + 1, vec2(0.5, 0.80), vec2(0.32, 0.036), sat(u / 1.1), mix(-1.2, 1.2, u / 5.0));
+      col = mix(col, sub.rgb, sub.a * a * 0.78);
+    }
+  }
+  /* Grand Finale End Card: "H A L O C L I N E" + subtitle (t = 171.0 .. 178.8 s) */
+  if (t > 170.8 && t < 179.2) {
+    float a = smoothstep(171.2, 173.0, t) * (1.0 - smoothstep(177.2, 179.0, t));
+    float glint = mix(-1.2, 1.2, sat((t - 172.5) / 4.2));
+    vec4 ttl = evalTitleBand(uv, 0, vec2(0.5, 0.46), vec2(0.44, 0.072), 1.0, glint);
+    vec4 sub = evalTitleBand(uv, 7, vec2(0.5, 0.56), vec2(0.42, 0.030), 1.0, glint);
+    col = mix(col, ttl.rgb, ttl.a * a * 0.96);
+    col = mix(col, sub.rgb, sub.a * a * 0.72);
+  }
+
+  /* Fine organic cinema film grain (reduces banding in deep abyssal blues) */
+  float gr = (hash21(vec2(px) + fract(t * 17.3) * 100.0) - 0.5) * 0.014;
+  col = sat3(col + gr * inFrame);
+
+  /* Convert linear -> sRGB */
+  vec3 srgb = mix(col * 12.92, 1.055 * pow(max(col, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), col));
+  srgb = sat3(srgb);
+
+  /* Accumulate screen luma into dev telemetry counter (for --lumacheck) */
+  if (inFrame > 0.5 && (px.x & 1) == 0 && (px.y & 1) == 0) {
+    uint l8 = uint(dot(srgb, vec3(0.2126, 0.7152, 0.0722)) * 255.0 + 0.5) * 4u;
+    atomicAdd(syncRaw[statBase + 2u], l8);
+  }
+
+  imageStore(imgFinal,   px, vec4(srgb, 1.0));
+  imageStore(imgFinal16, px, vec4(srgb, 1.0));
+}

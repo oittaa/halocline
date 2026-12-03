@@ -1,0 +1,85 @@
+/* taa.comp — Analytic Camera-Reprojected Temporal Anti-Aliasing with YCoCg Variance Clipping
+ * (real-time mode) OR exact unbiased running average across jittered spp (offline 4K60 export mode). */
+layout(local_size_x = 8, local_size_y = 8) in;
+
+vec3 rgb2ycocg(vec3 c) {
+  return vec3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b,
+              0.5  * c.r - 0.5 * c.b,
+             -0.25 * c.r + 0.5 * c.g - 0.25 * c.b);
+}
+vec3 ycocg2rgb(vec3 y) {
+  float tmp = y.x - y.z;
+  return vec3(tmp + y.y, y.x + y.z, tmp - y.y);
+}
+
+void main() {
+  ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+  if (px.x >= int(pc.w) || px.y >= int(pc.h)) return;
+
+  vec2 invRes = 1.0 / vec2(pc.w, pc.h);
+  vec2 uv = (vec2(px) + 0.5) * invRes;
+  vec4 cur = textureLod(uScene, uv, 0.0);
+
+  bool exportMode = ((pc.flags & 2u) != 0u);
+  bool histValid  = ((pc.flags & 1u) != 0u);
+
+  if (exportMode || !histValid) {
+    /* Offline export averages frames cleanly on CPU across 32 jittered renders — pass crisp raw sample! */
+    imageStore(imgTAA, px, vec4(cur.rgb, abs(cur.a)));
+    return;
+  }
+
+  /* Analytic world-space reprojection from current camera -> previous frame camera */
+  float curDepth = abs(cur.a);
+  vec3 ro, ta; float fov, fd, ap;
+  getCamera(pc.time, ro, ta, fov, fd, ap);
+  vec3 fwd, right, up;
+  camBasis(ro, ta, fwd, right, up);
+  float aspect = float(pc.w) / float(pc.h);
+  vec2 ndc = (uv * 2.0 - 1.0) * vec2(aspect, -1.0) * tan(radians(fov) * 0.5);
+  vec3 rd = normalize(fwd + right * ndc.x + up * ndc.y);
+  vec3 wp = ro + rd * min(curDepth, 180.0);
+
+  vec3 pro, pta; float pfov, pfd, pap;
+  getCamera(pc.prev_time, pro, pta, pfov, pfd, pap);
+  vec3 pfwd, pright, pup;
+  camBasis(pro, pta, pfwd, pright, pup);
+  vec3 rel = wp - pro;
+  float pz = dot(rel, pfwd);
+  vec2 prevUV = uv;
+  bool inBounds = false;
+  if (pz > 0.05) {
+    float ptan = tan(radians(pfov) * 0.5);
+    vec2 pndc = vec2(dot(rel, pright), dot(rel, pup)) / (pz * ptan);
+    prevUV = vec2(pndc.x / aspect, -pndc.y) * 0.5 + 0.5;
+    inBounds = all(greaterThan(prevUV, vec2(0.001))) && all(lessThan(prevUV, vec2(0.999)));
+  }
+
+  /* 3x3 neighborhood YCoCg variance clamp + dynamic-organism disocclusion detection (cur.a < 0)
+   * Prevents fast-swimming fish, mantas & embers from ever fading or ghosting into background water! */
+  vec3 m1 = vec3(0.0), m2 = vec3(0.0);
+  bool nearDyn = (cur.a < 0.0);
+  for (int dy = -1; dy <= 1; dy++)
+  for (int dx = -1; dx <= 1; dx++) {
+    vec4 ns = textureLod(uScene, uv + vec2(dx, dy) * invRes, 0.0);
+    if (ns.a < 0.0) nearDyn = true;
+    vec3 s = rgb2ycocg(ns.rgb);
+    m1 += s; m2 += s * s;
+  }
+  m1 /= 9.0; m2 /= 9.0;
+  vec3 sig = sqrt(max(m2 - m1 * m1, vec3(0.0)));
+  float gamma = nearDyn ? 0.65 : 1.35;
+  vec3 cmin = m1 - sig * gamma;
+  vec3 cmax = m1 + sig * gamma;
+
+  vec3 hist = inBounds ? textureLod(uHistory, prevUV, 0.0).rgb : cur.rgb;
+  vec3 hY = clamp(rgb2ycocg(hist), cmin, cmax);
+  vec3 clampedHist = max(ycocg2rgb(hY), vec3(0.0));
+
+  /* Dynamic organisms get rapid crisp response (alpha=0.82); static world enjoys buttery smooth TAA (0.14) */
+  float alpha = !inBounds ? 1.0 : (nearDyn ? 0.82 : 0.14);
+  vec3 res = mix(clampedHist, cur.rgb, alpha);
+  if (any(isnan(res)) || any(isinf(res))) res = cur.rgb;
+
+  imageStore(imgTAA, px, vec4(res, curDepth));
+}

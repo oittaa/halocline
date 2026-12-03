@@ -1,0 +1,51 @@
+{
+  "file": "music_options/opt_e_shpongle_psychill.wav",
+  "duration_s": 53.333,
+  "lufs_i_whole": -11.93,
+  "lufs_i_drop": -9.81,
+  "sections": {
+    "Intro": -15.89,
+    "PsyDub": -11.47,
+    "PsyGroove": -9.81,
+    "Outro": -14.77
+  },
+  "lufs_m_max": -9.18,
+  "lufs_s_max": -9.62,
+  "sample_peak_dbfs": -1.2,
+  "true_peak_dbtp": -1.19,
+  "samples_ge_0.999": 0,
+  "nan_or_inf": 0,
+  "dc_offset": [
+    -2.11e-05,
+    -1.99e-05
+  ],
+  "corr_lt60": 0.9998,
+  "corr_lt150": 0.9955,
+  "corr_full_drop": 0.7281,
+  "mono_compat_drop_db": -0.63,
+  "octave_drop_db": {
+    "31.5": 0.0,
+    "63": -0.4,
+    "125": -4.2,
+    "250": -5.2,
+    "500": -2.8,
+    "1000": -2.3,
+    "2000": -9.2,
+    "4000": -11.9,
+    "8000": -14.0,
+    "16000": -20.0
+  },
+  "octave_intro_db": {
+    "31.5": -2.0,
+    "63": -1.8,
+    "125": -2.5,
+    "250": -3.6,
+    "500": -1.7,
+    "1000": 0.0,
+    "2000": -5.1,
+    "4000": -9.6,
+    "8000": -15.0,
+    "16000": -22.9
+  },
+  "slope_125_8k": -1.76
+}

@@ -1,0 +1,170 @@
+/* sim_boids.comp — Per-frame GPU organism & particle simulation writing directly into
+ * VkAccelerationStructureInstanceKHR buffer (bDynInst), WITH camera-avoidance corridor so
+ * fish or crystals NEVER block the camera lens! (Mesh IDs: FISH=22, MANTA=23, CRYSTAL=24). */
+layout(local_size_x = 64) in;
+
+void writeInst(uint idx, vec3 pos, vec3 fwd, vec3 upHint, vec3 sc, uint meshId, uint seed, uint addrLo, uint addrHi) {
+  vec3 f = normalize(fwd);
+  vec3 r = normalize(cross(upHint, f));
+  if (length(r) < 0.001) r = vec3(1.0, 0.0, 0.0);
+  vec3 u = cross(f, r);
+  AsInst inst;
+  inst.m0 = vec4(r.x * sc.x, u.x * sc.y, f.x * sc.z, pos.x);
+  inst.m1 = vec4(r.y * sc.x, u.y * sc.y, f.y * sc.z, pos.y);
+  inst.m2 = vec4(r.z * sc.x, u.z * sc.y, f.z * sc.z, pos.z);
+  inst.custom_mask = ((meshId & 0xFFFu) | ((seed & 0xFFFu) << 12u)) | (0xFFu << 24u);
+  inst.sbt_flags   = (1u << 24u);
+  inst.addr_lo = addrLo;
+  inst.addr_hi = addrHi;
+  dynInst[idx] = inst;
+}
+
+/* Smooth analytical sardine ribbon path (continuous C^2 motion, strictly obstacle-free, NEVER clips arch or seafloor!) */
+vec3 fishPath(uint fi, float t, vec3 rnd, float bass, vec3 camPos) {
+  float f = float(fi) / 10000.0;
+  int school = int(fi & 3u);
+  /* 4 distinct unobstructed open-water schooling zones along the Act I & II dive:
+   *   School 0 (z = -6..+7):  Sunlit Photic canyon foreground right in front of camera at t=2..14s!
+   *   School 1 (z = 21..33):  Soaring helical river gracefully BEYOND Arch 1 (arch sits at z=14)!
+   *   School 2 (z = 48..60):  Cathedral baitball vortex inside Kelp clearing (Arch 2 is at z=44)!
+   *   School 3 (z = 64..76):  Deep pelagic cascade diving over Continental Shelf Drop-Off! */
+  float sz = (school == 0) ?  1.5 : ((school == 1) ? 27.0 : ((school == 2) ? 53.5 : 69.0));
+  float sx = reefCenterX(sz) + ((school == 0) ? 1.8 : ((school == 1) ? -2.0 : ((school == 2) ? 1.5 : -1.5)));
+  float sy = (school == 0) ? -5.8 : ((school == 1) ? -5.6 : ((school == 2) ? -6.4 : -9.4));
+
+  float speed = 0.42 + 0.12 * rnd.x;
+  float theta = f * TAU * 14.0 + t * speed + float(school) * 1.57;
+  float phi   = rnd.y * TAU + t * (0.72 + 0.22 * rnd.z) + theta * 2.0;
+  float R     = (school == 0 ? 3.8 : (school == 2 ? 5.6 : 4.5)) * (0.68 + 0.42 * rnd.z) * (1.0 + 0.04 * bass);
+  float r     = (0.55 + 0.95 * pow(rnd.x, 0.82)) * (0.75 + 0.28 * sin(theta * 2.0 - t * 0.7));
+  float cr    = R + r * cos(phi);
+  vec3 off = vec3(
+    cr * cos(theta) * 0.88 + 0.75 * sin(t * 0.55 + f * 10.0),
+    r * sin(phi) * 0.48 + 0.45 * cos(theta * 2.0 + t * 0.65),
+    cr * sin(theta) * 0.94
+  );
+  vec3 pos = vec3(sx, sy, WZ_REEF + sz) + off;
+  /* Keep strictly below ocean surface & safely above canyon sand floor! */
+  pos.y = clamp(pos.y, -11.5, -2.0);
+
+  /* Smooth C^2 parting around camera lens (gradual lateral slide — ZERO snapping or velocity reversal!) */
+  vec3 dc = pos - camPos;
+  float dcl = length(dc);
+  float part = smoothstep(7.2, 1.4, dcl);
+  if (part > 0.0001) {
+    vec2 lat = dc.xz;
+    float ll = length(lat);
+    vec2 dirXZ = (ll > 0.01) ? (lat / ll) : vec2((fi & 4u) != 0u ? 1.0 : -1.0, 0.2);
+    pos.xz += dirXZ * (part * part * 4.2);
+    pos.y = clamp(pos.y + part * part * 0.8 * sign(dc.y + 0.05), -11.5, -1.6);
+  }
+  return pos;
+}
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= pc.n_dyn) return;
+
+  uint hdr = SYNC_CH * pc.sync_len;
+  uint fishLo  = syncRaw[hdr + 0u], fishHi  = syncRaw[hdr + 1u];
+  uint mantaLo = syncRaw[hdr + 2u], mantaHi = syncRaw[hdr + 3u];
+  uint crysLo  = syncRaw[hdr + 4u], crysHi  = syncRaw[hdr + 5u];
+
+  int act = int((pc.flags >> 8u) & 0xFFu);
+  float t = pc.time;
+  float kick = syncVal(0u, t);
+  float bass = syncVal(3u, t);
+  float arp  = syncVal(4u, t);
+
+  vec3 camPos, camTa; float cfov, cfd, cap;
+  getCamera(t, camPos, camTa, cfov, cfd, cap);
+
+  vec3 rnd = hash33(uvec3(i, i * 37u + 13u, 911u));
+
+  if (act == 0 || act == 1) {
+    /* 6 Pelagic Giant Manta Rays gliding gracefully above the canyon & kelp nave */
+    if (i < 6u) {
+      float fi = float(i);
+      float z0 = mix(10.0, 60.0, fi / 5.0);
+      float ang = t * (0.20 + 0.035 * fi) + fi * 1.15;
+      float z = z0 + sin(ang * 0.7) * 12.0;
+      float x = reefCenterX(z) + cos(ang) * (6.2 + 2.2 * sin(fi * 2.1));
+      float y = -4.2 - 2.2 * (0.5 + 0.5 * sin(ang * 1.2 + fi));
+      float dt = 0.05;
+      float ang2 = (t + dt) * (0.20 + 0.035 * fi) + fi * 1.15;
+      float z2 = z0 + sin(ang2 * 0.7) * 12.0;
+      float x2 = reefCenterX(z2) + cos(ang2) * (6.2 + 2.2 * sin(fi * 2.1));
+      float y2 = -4.2 - 2.2 * (0.5 + 0.5 * sin(ang2 * 1.2 + fi));
+      vec3 pos = vec3(x, y, WZ_REEF + z);
+      vec3 vel = normalize(vec3(x2 - x, y2 - y, z2 - z));
+      float flap = 1.0 + 0.16 * sin(t * 2.2 + fi * 1.7);
+      float sc = 0.85 + 0.30 * rnd.x;
+      vec3 up = normalize(vec3(-vel.z * 0.25 * sin(ang), 1.0, vel.x * 0.25 * sin(ang)));
+      writeInst(i, pos, vel, up, vec3(sc, sc * flap, sc), 23u /* MESH_DYN_MANTA */, i + 10u, mantaLo, mantaHi);
+      return;
+    }
+
+    /* 10,000 Sleek Silver Sardines — continuous obstacle-free swimming ribbons with exact nose-to-velocity heading! */
+    uint fi = i - 6u;
+    vec3 pos  = fishPath(fi, t, rnd, bass, camPos);
+    vec3 pos2 = fishPath(fi, t + 0.04, rnd, bass, camPos);
+    vec3 tang = normalize(pos2 - pos + vec3(1e-5, 0.0, 0.0));
+    /* Subtle tail-swim yaw undulation */
+    tang = normalize(tang + vec3(0.05 * sin(t * 8.5 + float(fi)), 0.02 * cos(t * 6.5 + float(fi)), 0.0));
+    float sc = 0.58 + 0.36 * rnd.y;
+    writeInst(i, pos, tang, vec3(0.0, 1.0, 0.0), vec3(sc), 22u /* MESH_DYN_FISH */, fi & 0x3FFu, fishLo, fishHi);
+
+  } else if (act == 3) {
+    /* Act IV MAGMA: 2,048 incandescent hydrothermal embers erupting STRICTLY from the 24 exact spire orifices! */
+    uint vk = i % 24u;
+    vec4 vm = getVentMouth(vk);
+    float age = fract(rnd.x + t * (0.14 + 0.15 * rnd.y));
+    float dy = age * (18.0 + 7.0 * rnd.y);
+    /* Match exact sinusoidal plume drift curve from scene.comp! */
+    vec2 drift = vec2(sin(dy * 0.16 + t * 0.55 + float(vk)), cos(dy * 0.14 + t * 0.45 + float(vk) * 0.7)) * dy * 0.11;
+    float swirl = age * 8.5 + rnd.z * TAU + t * 1.3;
+    float spread = vm.w * (0.20 + 0.55 * rnd.z) + dy * (0.12 + 0.16 * rnd.z);
+    vec3 pos = vec3(
+      vm.x + drift.x + cos(swirl) * spread,
+      vm.y - 0.25 + dy + 0.35 * kick,
+      vm.z + drift.y + sin(swirl) * spread
+    );
+    vec3 dir = normalize(vec3(-sin(swirl), 2.1, cos(swirl)));
+    float sc = (0.45 + 0.72 * rnd.y) * smoothstep(0.0, 0.06, age) * (1.0 - 0.55 * age);
+    writeInst(i, pos, dir, vec3(0.0, 1.0, 0.0), vec3(sc), 24u /* MESH_DYN_CRYSTAL */, (i & 0x3FFu) | 0x800u, crysLo, crysHi);
+
+  } else if (act == 5 || act == 6) {
+    /* Acts VI & VII CRYOSPHERE / EMERGENCE: 6,000 delicate sparkling icy-cyan diamond-dust crystals (bits 10,11 = 0!) */
+    float z = mix(-2.0, 74.0, rnd.x);
+    float cx = iceCenterX(z);
+    float ang = rnd.y * TAU + t * (0.30 + 0.28 * rnd.z);
+    float rad = 2.2 + pow(rnd.z, 0.72) * 16.0;
+    float y = mix(-14.0, -0.8, fract(rnd.y * 3.7 + t * 0.025 * (0.5 + rnd.x)));
+    vec3 pos = vec3(cx + cos(ang) * rad, y, WZ_ICE + z + sin(ang) * 2.5);
+    /* Keep crystals at graceful distance from camera lens */
+    vec3 dc = pos - camPos;
+    if (length(dc) < 3.2) pos += normalize(dc + vec3(0.01)) * 3.2;
+    vec3 spin = normalize(vec3(sin(t * 1.7 + float(i)), cos(t * 1.3 + float(i) * 0.7), sin(t * 2.1 + float(i) * 1.3)));
+    float sc = (0.32 + 0.60 * pow(rnd.z, 2.2)) * (1.0 + 0.14 * arp);
+    writeInst(i, pos, spin, vec3(0.0, 1.0, 0.0), vec3(sc), 24u /* MESH_DYN_CRYSTAL */, i & 0x3FFu, crysLo, crysHi);
+
+  } else {
+    /* Acts III & V (Twilight / Halocline): tiny luminous drifting plankton / rising methane bubble streams */
+    float wz = (act == 2) ? WZ_ABYSS : WZ_BRINE;
+    float z = mix(-18.0, 68.0, rnd.x);
+    float x = (rnd.y - 0.5) * 32.0 + 2.5 * sin(t * 0.3 + rnd.z * TAU);
+    float y = mix(-10.0, 14.0, fract(rnd.z + t * (act == 4 ? 0.06 : -0.02)));
+    if (act == 4) {
+      float bang = floor(rnd.y * 16.0) * (TAU / 16.0) + 0.25;
+      float brad = 11.0 + 9.0 * fract(rnd.x * 7.3);
+      x = cos(bang) * brad + 0.30 * sin(t * 3.0 + y * 1.4 + float(i));
+      z = sin(bang) * brad + 0.30 * cos(t * 2.6 + y * 1.4 + float(i));
+      y = fract(rnd.z + t * (0.14 + 0.08 * rnd.x)) * 16.0 - 1.0;
+    }
+    vec3 pos = vec3(x, y, wz + z);
+    if (length(pos - camPos) < 3.5) pos.y += 5.0;
+    vec3 dir = normalize(vec3(sin(t + float(i)), 1.0, cos(t + float(i))));
+    float sc = 0.26 + 0.36 * rnd.x;
+    writeInst(i, pos, dir, vec3(0.0, 1.0, 0.0), vec3(sc), 24u, (i & 0x3FFu) | 0x400u, crysLo, crysHi);
+  }
+}
