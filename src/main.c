@@ -585,9 +585,14 @@ static void record_frame(VkCommandBuffer c, float t, int export_mode, int spp_id
 
   uint32_t n_dyn = 0;
   if (act == 0 || act == 1) n_dyn = 10006u; /* 10,000 silver baitball fish + 6 pelagic manta rays */
-  else if (act == 3)        n_dyn = 2048u;  /* incandescent vent embers & rising micro-bubble clusters */
-  else if (act == 5 || act == 6) n_dyn = 6000u; /* diamond-dust swirling ice crystals */
-  else                      n_dyn = 1024u;  /* deep drifting marine snow / bioluminescent krill */
+  /* === [OWNER: magma-cryo-designer] === */
+  else if (act == 3)        n_dyn = 4096u;  /* 2400 vent embers + 800 ballistic magma spatter + 896 rising vent micro-bubbles */
+  /* === [/OWNER: magma-cryo-designer] === */
+  else if (act == 5)        n_dyn = 6000u;  /* 3 narwhals + 1140 micro-bubbles + 4857 diamond-dust crystals */
+  /* === [OWNER: aurora-optics-designer] === */
+  else if (act == 6)        n_dyn = 1814u;  /* 14 wheeling Arctic seabirds + 1,800 wind-blown air snow crystals! */
+  /* === [END OWNER: aurora-optics-designer] === */
+  else                      n_dyn = 1024u;  /* Act 2 (3 vampire squids + krill) / Act 4 (submerged crystal bubbles & rim mist) */
 
   uint32_t hidx = export_mode ? (uint32_t)(spp_idx + 1) : ((g_frame_idx & 63u) + 1u);
   PushC pc; memset(&pc, 0, sizeof pc);
@@ -957,6 +962,15 @@ static void preload_all(void) {
     addrs[1] = g_blas[MESH_DYN_MANTA].addr;
     addrs[2] = g_blas[MESH_DYN_CRYSTAL].addr;
     addrs[3] = g_blas[MESH_DYN_NARWHAL].addr;
+    /* === [OWNER: magma-cryo-designer] === */
+    addrs[8] = g_blas[MESH_DYN_BUBBLE].addr;  /* syncRaw[SYNC_HDR_FLOATS + 16u/+17u] */
+    /* === [/OWNER: magma-cryo-designer] === */
+    /* === [OWNER: halocline-designer] === */
+    addrs[9] = g_blas[MESH_DYN_VSQUID].addr;  /* syncRaw[SYNC_HDR_FLOATS + 18u/+19u] */
+    /* === [/OWNER: halocline-designer] === */
+    /* === [OWNER: aurora-optics-designer] === */
+    addrs[10] = g_blas[MESH_DYN_BIRD].addr;   /* syncRaw[SYNC_HDR_FLOATS + 20u/+21u] */
+    /* === [END OWNER: aurora-optics-designer] === */
     memcpy((float *)g_sync_buf.map + SYNC_HDR_FLOATS + 32u, g_vent_mouths, sizeof g_vent_mouths);
   }
 

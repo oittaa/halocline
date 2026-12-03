@@ -21,6 +21,22 @@
 #define MAT_GLACIAL_ICE     13
 #define MAT_ICE_CRYSTAL     14
 #define MAT_NARWHAL         15
+// === [OWNER: magma-cryo-designer] ===
+#define MAT_TUBEWORM        16
+#define MAT_MINERAL_CRYSTAL 17
+#define MAT_POLAR_BENTHIC   18
+#define MAT_AIR_BUBBLE      19
+#define MESH_ID_DYN_BUBBLE  47u
+// === [/OWNER: magma-cryo-designer] ===
+/* === [OWNER: halocline-designer] === */
+#define MAT_BRINE_CRYSTAL   20
+#define MAT_VSQUID          21
+#define MESH_ID_VSQUID      32u
+/* === [/OWNER: halocline-designer] === */
+// === [OWNER: aurora-optics-designer] ===
+#define MAT_SEABIRD         22
+#define MESH_ID_DYN_BIRD    51u
+// === [END OWNER: aurora-optics-designer] ===
 
 #define WZ_REEF  0.0
 #define WZ_ABYSS 1000.0
@@ -253,6 +269,28 @@ vec3 oceanWave(vec2 xz, float t) {
   return vec3(g.x, h, g.y); /* (dh/dx, h, dh/dz) */
 }
 
+// === [OWNER: aurora-optics-designer] ===
+/* Rich 10-octave directional swell + capillary ripple field exclusively for Act 6 Arctic Fjord ocean! */
+vec3 oceanWaveArctic(vec2 xz, float t) {
+  float h = 0.0;
+  vec2 g = vec2(0.0);
+  const vec2 dirs[10] = vec2[10](
+    vec2( 0.86,  0.51), vec2(-0.60,  0.80), vec2( 0.34, -0.94), vec2( 0.95, -0.31), vec2(-0.87, -0.49),
+    vec2( 0.21,  0.98), vec2(-0.42, -0.91), vec2( 0.72, -0.69), vec2(-0.96,  0.28), vec2( 0.55,  0.84)
+  );
+  const float freqs[10] = float[10](0.24, 0.42, 0.72, 1.18, 1.92, 3.10, 4.90, 7.60, 11.8, 18.2);
+  const float amps[10]  = float[10](0.25, 0.15, 0.092, 0.054, 0.030, 0.017, 0.0095, 0.0052, 0.0028, 0.0014);
+  const float spds[10]  = float[10](1.05, 1.38, 1.75, 2.20, 2.85, 3.60, 4.50, 5.60, 6.90, 8.40);
+  for (int i = 0; i < 10; i++) {
+    float ph = dot(xz, dirs[i]) * freqs[i] + t * spds[i];
+    float s = sin(ph), c = cos(ph);
+    h += amps[i] * s;
+    g += dirs[i] * (amps[i] * freqs[i] * c);
+  }
+  return vec3(g.x, h, g.y);
+}
+// === [END OWNER: aurora-optics-designer] ===
+
 /* ---- Master Camera Choreography across all 7 Acts (0..180 s) ---- */
 float reefCenterX(float z) { return 5.5 * sin(z * 0.048) - 2.0 * cos(z * 0.025); }
 float iceCenterX(float z)  { return 4.5 * sin(z * 0.048) - 1.5 * cos(z * 0.09); }
@@ -445,3 +483,18 @@ float traceShadow(vec3 ro, vec3 rd, float tmin, float tmax) {
   while (rayQueryProceedEXT(rq)) {}
   return (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) ? 1.0 : 0.0;
 }
+
+// === [OWNER: magma-cryo-designer] ===
+/* Fast closest-hit query against static world TLAS only (skips thousands of dynamic particles!) */
+bool traceStatic(vec3 ro, vec3 rd, float tmin, float tmax, out HitInfo hit) {
+  rayQueryEXT rqS;
+  rayQueryInitializeEXT(rqS, uTLASStatic, gl_RayFlagsOpaqueEXT, 0xFF, ro, tmin, rd, tmax);
+  while (rayQueryProceedEXT(rqS)) {}
+  if (rayQueryGetIntersectionTypeEXT(rqS, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+    fetchRayHit(rqS, false, ro, rd, hit);
+    return true;
+  }
+  hit.t = tmax;
+  return false;
+}
+// === [/OWNER: magma-cryo-designer] ===

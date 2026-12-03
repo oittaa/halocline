@@ -61,6 +61,53 @@ vec3 fishPath(uint fi, float t, vec3 rnd, float bass, vec3 camPos) {
   return pos;
 }
 
+// === [OWNER: magma-cryo-designer] ===
+/* Smooth C^2 sweeping S-ballet spline for the 3 Act VI Cryosphere Arctic Narwhals (strict >= 4m 3D separation!) */
+vec3 narwhalPosAt(uint k, float t) {
+  float tu = (t - 142.5) / 26.25;
+  float u = clamp(tu, 0.0, 1.0);
+  float camLz = mix(4.0, 52.0, smoothstep(0.0, 0.92, u)) + min(tu, 0.0) * 44.0;
+  float dt0 = t - 146.0;
+  float nz, nx, ny;
+  if (k == 0u) {
+    float aside = smoothstep(0.74, 1.0, u) * (-6.5);
+    nz = camLz + 14.8 + 1.1 * sin(dt0 * 0.34);
+    nx = iceCenterX(nz) + 3.6 * sin(dt0 * 0.42 + 0.15) + aside;
+    ny = -7.0 + 0.55 * sin(dt0 * 0.48 + 0.4);
+  } else if (k == 1u) {
+    float aside = smoothstep(0.74, 1.0, u) * (7.2);
+    nz = camLz + 20.4 + 1.2 * cos(dt0 * 0.30 + 1.1);
+    nx = iceCenterX(nz) + 3.9 * sin(dt0 * 0.38 + 2.40) + aside;
+    ny = -4.6 + 0.50 * cos(dt0 * 0.44 + 1.7);
+  } else {
+    float aside = smoothstep(0.74, 1.0, u) * (2.6);
+    nz = camLz + 9.8 + 0.9 * sin(dt0 * 0.36 + 2.3);
+    nx = iceCenterX(nz) + 3.2 * sin(dt0 * 0.44 - 1.10) + aside;
+    ny = -10.2 + 0.45 * sin(dt0 * 0.50 + 2.8);
+  }
+  /* Keep strictly below ocean ceiling lead & safely above polar seabed */
+  ny = clamp(ny, -11.8, -3.4);
+  return vec3(nx, ny, WZ_ICE + nz);
+}
+
+void evalNarwhalPose(uint k, float t, out vec3 pos, out vec3 fwd, out vec3 rightV, out vec3 upV, out float sc) {
+  pos = narwhalPosAt(k, t);
+  vec3 pos2 = narwhalPosAt(k, t + 0.08);
+  vec3 v = pos2 - pos;
+  float vl = length(v);
+  fwd = (vl > 1e-4) ? (v / vl) : vec3(0.0, 0.0, 1.0);
+  /* Subtle rhythmic cetacean fluke-stroke pitch & graceful banking roll into sweeping turns */
+  float fi = float(k);
+  fwd = normalize(fwd + vec3(0.0, 0.045 * sin(t * 2.5 + fi * 1.9), 0.0));
+  float bank = clamp(-fwd.x * 0.42, -0.34, 0.34);
+  vec3 upHint = normalize(vec3(-fwd.z * bank, 1.0, fwd.x * bank));
+  rightV = normalize(cross(upHint, fwd));
+  if (length(rightV) < 0.001) rightV = vec3(1.0, 0.0, 0.0);
+  upV = cross(fwd, rightV);
+  sc = (k == 2u) ? 0.94 : ((k == 0u) ? 1.14 : 1.02);
+}
+// === [/OWNER: magma-cryo-designer] ===
+
 void main() {
   uint i = gl_GlobalInvocationID.x;
   if (i >= pc.n_dyn) return;
@@ -70,6 +117,15 @@ void main() {
   uint mantaLo   = syncRaw[hdr + 2u], mantaHi   = syncRaw[hdr + 3u];
   uint crysLo    = syncRaw[hdr + 4u], crysHi    = syncRaw[hdr + 5u];
   uint narwhalLo = syncRaw[hdr + 6u], narwhalHi = syncRaw[hdr + 7u];
+  // === [OWNER: magma-cryo-designer] ===
+  uint bubbleLo  = syncRaw[hdr + 16u], bubbleHi = syncRaw[hdr + 17u];
+  // === [/OWNER: magma-cryo-designer] ===
+  /* === [OWNER: halocline-designer] === */
+  uint vsquidLo  = syncRaw[hdr + 18u], vsquidHi = syncRaw[hdr + 19u];
+  /* === [/OWNER: halocline-designer] === */
+  // === [OWNER: aurora-optics-designer] ===
+  uint birdLo    = syncRaw[hdr + 20u], birdHi   = syncRaw[hdr + 21u];
+  // === [END OWNER: aurora-optics-designer] ===
 
   int act = int((pc.flags >> 8u) & 0xFFu);
   float t = pc.time;
@@ -116,80 +172,269 @@ void main() {
     writeInst(i, pos, tang, vec3(0.0, 1.0, 0.0), vec3(sc), 22u /* MESH_DYN_FISH */, fi & 0x3FFu, fishLo, fishHi);
 
   } else if (act == 3) {
-    /* Act IV MAGMA: 2,048 incandescent hydrothermal embers erupting STRICTLY from the 24 exact spire orifices! */
-    uint vk = i % 24u;
-    vec4 vm = getVentMouth(vk);
-    float age = fract(rnd.x + t * (0.14 + 0.15 * rnd.y));
-    float dy = age * (18.0 + 7.0 * rnd.y);
-    /* Match exact sinusoidal plume drift curve from scene.comp! */
-    vec2 drift = vec2(sin(dy * 0.16 + t * 0.55 + float(vk)), cos(dy * 0.14 + t * 0.45 + float(vk) * 0.7)) * dy * 0.11;
-    float swirl = age * 8.5 + rnd.z * TAU + t * 1.3;
-    float spread = vm.w * (0.20 + 0.55 * rnd.z) + dy * (0.12 + 0.16 * rnd.z);
-    vec3 pos = vec3(
-      vm.x + drift.x + cos(swirl) * spread,
-      vm.y - 0.25 + dy + 0.35 * kick,
-      vm.z + drift.y + sin(swirl) * spread
-    );
-    vec3 dir = normalize(vec3(-sin(swirl), 2.1, cos(swirl)));
-    float sc = (0.45 + 0.72 * rnd.y) * smoothstep(0.0, 0.06, age) * (1.0 - 0.55 * age);
-    writeInst(i, pos, dir, vec3(0.0, 1.0, 0.0), vec3(sc), 24u /* MESH_DYN_CRYSTAL */, (i & 0x3FFu) | 0x800u, crysLo, crysHi);
+    // === [OWNER: magma-cryo-designer] ===
+    /* Act IV MAGMA (4,096 dynamic instances):
+     *   0..2399:    2,400 turbulent incandescent embers erupting from the 24 exact spire orifices
+     *   2400..3199:   800 ballistic glowing magma spatter droplets arcing out of bubbling rift pools
+     *   3200..4095:   896 shimmering rising hydrothermal gas micro-bubbles flanking chimneys & tube worms */
+    if (i < 2400u) {
+      uint vk = i % 24u;
+      vec4 vm = getVentMouth(vk);
+      vec3 r2 = hash33(uvec3(i * 19u + 7u, vk * 53u, 331u));
+      float age = fract(rnd.x + t * (0.12 + 0.16 * rnd.y));
+      float dy = age * (19.0 + 9.0 * rnd.y);
+      /* Match exact sinusoidal plume drift curve from scene.comp + organic curl dispersion (zero linear streaks!) */
+      vec2 drift = vec2(sin(dy * 0.16 + t * 0.55 + float(vk)), cos(dy * 0.14 + t * 0.45 + float(vk) * 0.7)) * dy * 0.12;
+      float swirl = age * (5.5 + 4.5 * r2.x) + rnd.z * TAU + t * (0.9 + 0.8 * r2.y);
+      float spread = vm.w * (0.28 + 0.72 * sqrt(r2.z)) + dy * (0.14 + 0.22 * rnd.z);
+      vec3 pos = vec3(
+        vm.x + drift.x + cos(swirl) * spread,
+        vm.y - 0.15 + dy + 0.35 * kick,
+        vm.z + drift.y + sin(swirl) * spread
+      );
+      vec3 dc = pos - camPos;
+      if (length(dc) < 2.2) pos += normalize(dc + vec3(0.01)) * 2.2;
+      vec3 dir = normalize(vec3(-sin(swirl), 2.1, cos(swirl)));
+      float sc = (0.36 + 0.78 * pow(max(r2.x, 1e-4), 1.4)) * smoothstep(0.0, 0.05, age) * (1.0 - 0.52 * age);
+      writeInst(i, pos, dir, vec3(0.0, 1.0, 0.0), vec3(sc), 24u /* MESH_DYN_CRYSTAL */, (i & 0x3FFu) | 0x800u, crysLo, crysHi);
+    } else if (i < 3200u) {
+      /* 800 Ballistic Glowing Molten Lava Spatter Droplets arcing out of convective rift fissure pools! */
+      uint si = i - 2400u;
+      vec3 r2 = hash33(uvec3(si * 29u + 3u, 709u, si + 11u));
+      float period = 1.6 + 1.4 * rnd.y;
+      float age = fract(rnd.x + t / period) * period;
+      float lz = mix(0.0, 68.0, r2.x);
+      float cx = magmaCenterX(lz) + (rnd.z - 0.5) * 3.8;
+      float vx = (r2.y - 0.5) * 3.4;
+      float vz = (r2.z - 0.5) * 3.4;
+      float vy0 = 4.6 + 3.8 * rnd.y + 1.2 * bass;
+      float grav = 5.4;
+      float y = -15.2 + vy0 * age - 0.5 * grav * age * age;
+      vec3 pos = vec3(cx + vx * age, max(y, -15.8), WZ_MAGMA + lz + vz * age);
+      vec3 vel = normalize(vec3(vx, vy0 - grav * age, vz) + vec3(0.0, 0.01, 0.0));
+      float lifeFade = smoothstep(0.0, 0.08, age) * smoothstep(period, period - 0.25, age);
+      float sc = (0.48 + 0.72 * pow(max(r2.y, 1e-4), 1.5)) * lifeFade;
+      writeInst(i, pos, vel, vec3(0.0, 1.0, 0.0), vec3(sc * 0.65, sc * 0.65, sc * 1.55),
+                24u /* MESH_DYN_CRYSTAL */, (si & 0x3FFu) | 0x800u, crysLo, crysHi);
+    } else {
+      /* 896 Subtle Rising Hydrothermal Gas Micro-Bubbles streaming off chimney bases & pagoda flanges */
+      uint bi = i - 3200u;
+      uint vk = bi % 24u;
+      vec4 vm = getVentMouth(vk);
+      float T_life = 7.5 + 4.5 * rnd.y;
+      float age = fract(rnd.x + t / T_life) * T_life;
+      float dy = age * 1.35;
+      float ang = rnd.z * TAU + age * 0.55;
+      float rad = vm.w * (1.2 + 1.5 * rnd.y) + dy * 0.10;
+      vec3 pos = vec3(
+        vm.x + cos(ang) * rad + 0.16 * sin(t * 1.1 + float(bi)),
+        vm.y - 5.8 + dy,
+        vm.z + sin(ang) * rad + 0.16 * cos(t * 0.95 + float(bi))
+      );
+      vec3 dc = pos - camPos;
+      if (length(dc) < 4.5) pos.y = -40.0; /* hide cleanly if too close to lens */
+      float sc = (0.28 + 0.55 * pow(max(rnd.z, 1e-4), 1.8)) * smoothstep(0.0, 0.35, age) * smoothstep(T_life, T_life - 0.8, age);
+      writeInst(i, pos, vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), vec3(sc),
+                MESH_ID_DYN_BUBBLE, (bi & 0x3FFu) | 0x800u, bubbleLo, bubbleHi);
+    }
+    // === [/OWNER: magma-cryo-designer] ===
 
-  } else if (act == 5 || act == 6) {
-    /* Act VI CRYOSPHERE: A Majestic Pod of 3 Sculpted Arctic Narwhals gliding serenely through the Cathedral Sunbeams! */
-    if (act == 5 && i < 3u) {
-      float fi = float(i);
-      float u = sat((t - 142.5) / 26.25);
-      /* Always cruise gracefully 13-22m ahead of camera down the cathedral nave (peeling gently aside near ascent!) */
-      float camLz = camPos.z - WZ_ICE;
-      float aside = smoothstep(0.76, 1.0, u) * (fi == 1u ? 10.0 : -10.0);
-      float nz  = camLz + 14.5 + (fi - 1.0) * 4.2 + 1.6 * sin(t * 0.42 + fi * 2.1);
-      float nx  = iceCenterX(nz) + (fi == 0u ? -3.0 : (fi == 1u ? 3.2 : -0.3)) + aside + 1.45 * sin(t * 0.52 + fi * 1.9);
-      float ny  = -7.6 + (fi == 0u ? -1.4 : (fi == 1u ? 0.5 : -2.6)) + 0.90 * sin(t * 0.64 + fi * 1.5);
-      float dt  = 0.08;
-      float nz2 = camLz + 14.5 + 0.15 + (fi - 1.0) * 4.2 + 1.6 * sin((t + dt) * 0.42 + fi * 2.1);
-      float nx2 = iceCenterX(nz2) + (fi == 0u ? -3.0 : (fi == 1u ? 3.2 : -0.3)) + aside + 1.45 * sin((t + dt) * 0.52 + fi * 1.9);
-      float ny2 = -7.6 + (fi == 0u ? -1.4 : (fi == 1u ? 0.5 : -2.6)) + 0.90 * sin((t + dt) * 0.64 + fi * 1.5);
-      vec3 pos = vec3(nx, ny, WZ_ICE + nz);
-      vec3 vel = normalize(vec3(nx2 - nx, ny2 - ny, nz2 - nz));
-      /* Gentle fluke swimming pitch & graceful banking roll */
-      float bank = 0.16 * cos(t * 0.52 + fi * 1.9);
-      vec3 up = normalize(vec3(-vel.z * bank, 1.0, vel.x * bank));
-      float sc = (fi == 2u) ? 0.92 : ((fi == 0u) ? 1.12 : 1.02);
-      writeInst(i, pos, vel, up, vec3(sc), 31u /* MESH_DYN_NARWHAL */, i + 30u, narwhalLo, narwhalHi);
+  } else if (act == 5) {
+    // === [OWNER: magma-cryo-designer] ===
+    /* Act VI CRYOSPHERE (6,000 dynamic instances):
+     *   0..2:       3 Sculpted Arctic Narwhals performing a collision-free sweeping S-ballet!
+     *   3..902:       900 World-Stationary Fizzy Silver Micro-Bubbles trailing off Narwhal fluke & tusk tips (ZERO TAA ghosting!)
+     *   903..1142:    240 Delicate Slow-Rising Brine-Plume Micro-Bubbles along the 8 Brinicles!
+     *   1143..5999: 4,857 Sparkling Sunlit Diamond-Dust Ice Platelets floating in the cathedral lead! */
+    if (i < 3u) {
+      vec3 pos, fwd, rV, uV; float sc;
+      evalNarwhalPose(i, t, pos, fwd, rV, uV, sc);
+      writeInst(i, pos, fwd, uV, vec3(sc), 31u /* MESH_DYN_NARWHAL */, i + 30u, narwhalLo, narwhalHi);
       return;
     }
 
-    /* Acts VI & VII CRYOSPHERE / EMERGENCE: Sparkling icy-cyan diamond dust + rising silver glacier air bubbles! */
-    float z = mix(-2.0, 62.0, rnd.x);
+    if (i < 903u) {
+      /* 900 Physically World-Stationary Fizzy Silver Micro-Bubbles shed from Narwhal fluke tips (d(age)/dt = EXACT 1.0 -> ZERO ghosting!) */
+      uint bi = i - 3u;
+      uint nk = bi % 3u;
+      vec3 r2 = hash33(uvec3(bi * 31u + 5u, nk * 97u + 17u, 521u));
+      float T_life = 2.1 + 0.9 * r2.x;
+      float age = fract(rnd.x + t / T_life) * T_life;
+      float tBirth = t - age; /* STRICTLY CONSTANT in world space over bubble lifetime! */
+      vec3 nPos, nFwd, nRight, nUp; float nSc;
+      evalNarwhalPose(nk, tBirth, nPos, nFwd, nRight, nUp, nSc);
+
+      vec3 emitPos;
+      float swirlSide;
+      if (r2.y < 0.88) {
+        /* Twin gentle hydrodynamic fluke-tip wake ribbons */
+        swirlSide = (r2.y < 0.44) ? -1.0 : 1.0;
+        float spanFrac = 0.55 + 0.48 * r2.z;
+        emitPos = nPos - nFwd * (2.78 * nSc) + nRight * (swirlSide * spanFrac * 1.10 * nSc) - nUp * (0.12 * nSc);
+      } else {
+        /* Delicate fine micro-bubble trickle off the spiraled ivory tusk */
+        swirlSide = (rnd.z > 0.5) ? 1.0 : -1.0;
+        emitPos = nPos + nFwd * ((2.6 + 1.85 * r2.z) * nSc) - nUp * (0.05 * nSc);
+      }
+
+      /* Calm physically decaying wingtip-eddy dispersion + gentle buoyant upward drift (~0.24 m/s -> crisp TAA!) */
+      float swirlAng = rnd.z * TAU + swirlSide * 1.35 * log(1.0 + age * 2.2);
+      float vRad = (0.04 + 0.30 * sqrt(max(age, 1e-4))) * (0.28 + 0.82 * rnd.y);
+      vec3 vortexOff = (nRight * cos(swirlAng) + nUp * sin(swirlAng)) * vRad;
+      vec3 drift = vec3(0.06 * sin(tBirth * 2.3 + float(bi)),
+                        0.26 * age + 0.04 * age * age,
+                        0.06 * cos(tBirth * 1.9 + float(bi)));
+      vec3 pos = emitPos + vortexOff + drift;
+      pos.y = min(pos.y, -0.55);
+
+      /* Strict lens-clearance cull: never let oversized bubbles flood foreground camera! */
+      float camD = length(pos - camPos);
+      float nearFade = smoothstep(3.8, 6.2, camD);
+      float sizeVar = (r2.y < 0.88) ? mix(0.28, 0.92, pow(max(r2.z, 1e-4), 2.1)) : mix(0.20, 0.46, r2.z);
+      float sc = sizeVar * nearFade * smoothstep(0.0, 0.12, age) * smoothstep(T_life, T_life - 0.35, age);
+      if (sc < 0.02) pos.y = -45.0;
+      writeInst(i, pos, vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), vec3(max(sc, 0.001)),
+                MESH_ID_DYN_BUBBLE, (bi & 0x3FFu), bubbleLo, bubbleHi);
+      return;
+    }
+
+    if (i < 1143u) {
+      /* 240 Delicate Slow-Rising Brine-Plume Micro-Bubbles clinging near the 8 Brinicles */
+      uint bi = i - 903u;
+      uint bIdx = bi % 8u;
+      float bz = 10.0 + float(bIdx) * 4.5;
+      float cx = iceCenterX(bz);
+      float bdz = (bz - 42.0) * 0.1;
+      float lw = 4.6 + 4.0 * exp(-bdz * bdz);
+      float side = ((bIdx & 1u) != 0u) ? 1.0 : -1.0;
+      float bx = cx + side * max(lw + 2.4, 7.2 + 2.4 * float(bIdx % 3u));
+      float T_life = 14.0 + 8.0 * rnd.y;
+      float age = fract(rnd.x + t / T_life) * T_life;
+      float frac = age / T_life;
+      float ang = rnd.z * TAU + age * 0.45;
+      float rad = 0.45 + 0.95 * pow(max(rnd.y, 1e-4), 0.85) + 0.35 * (1.0 - frac);
+      vec3 pos = vec3(bx + cos(ang) * rad, mix(-16.5, -2.8, frac), WZ_ICE + bz + sin(ang) * rad);
+      float camD = length(pos - camPos);
+      float sc = mix(0.24, 0.65, pow(max(rnd.z, 1e-4), 2.0)) * smoothstep(4.2, 6.5, camD) * smoothstep(0.0, 0.08, frac) * smoothstep(1.0, 0.90, frac);
+      if (sc < 0.02) pos.y = -45.0;
+      writeInst(i, pos, vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), vec3(max(sc, 0.001)),
+                MESH_ID_DYN_BUBBLE, (bi & 0x3FFu), bubbleLo, bubbleHi);
+      return;
+    }
+
+    /* 4,857 Sparkling Sunlit Diamond-Dust Ice Platelets drifting calmly inside the cathedral nave */
+    float z = mix(2.0, 62.0, rnd.x);
     float cx = iceCenterX(z);
-    float ang = rnd.y * TAU + t * (0.30 + 0.28 * rnd.z);
-    float rad = 2.2 + pow(rnd.z, 0.72) * 16.0;
-    float y = mix(-16.0, -0.6, fract(rnd.y * 3.7 + t * 0.032 * (0.5 + rnd.x)));
-    vec3 pos = vec3(cx + cos(ang) * rad, y, WZ_ICE + z + sin(ang) * 2.5);
-    /* Keep crystals at graceful distance from camera lens */
+    float ang = rnd.y * TAU + t * (0.08 + 0.08 * rnd.z);
+    float rad = 1.8 + pow(max(rnd.z, 1e-4), 0.78) * 11.0;
+    float y = mix(-13.8, -1.2, fract(rnd.y * 3.7 + t * 0.018 * (0.5 + rnd.x)));
+    vec3 pos = vec3(cx + cos(ang) * rad, y, WZ_ICE + z + sin(ang) * 2.4);
     vec3 dc = pos - camPos;
-    if (length(dc) < 3.2) pos += normalize(dc + vec3(0.01)) * 3.2;
-    vec3 spin = normalize(vec3(sin(t * 1.7 + float(i)), cos(t * 1.3 + float(i) * 0.7), sin(t * 2.1 + float(i) * 1.3)));
-    float sc = (0.34 + 0.65 * pow(rnd.z, 2.2)) * (1.0 + 0.14 * arp);
+    if (length(dc) < 4.0) pos += normalize(dc + vec3(0.01)) * 4.0;
+    vec3 spin = normalize(vec3(sin(t * 1.1 + float(i)), cos(t * 0.9 + float(i) * 0.7), sin(t * 1.3 + float(i) * 1.3)));
+    float sc = (0.28 + 0.56 * pow(max(rnd.z, 1e-4), 2.2)) * (1.0 + 0.12 * arp);
     writeInst(i, pos, spin, vec3(0.0, 1.0, 0.0), vec3(sc), 24u /* MESH_DYN_CRYSTAL */, i & 0x3FFu, crysLo, crysHi);
+    // === [/OWNER: magma-cryo-designer] ===
+
+  // === [OWNER: aurora-optics-designer] ===
+  } else if (act == 6) {
+    /* Act VII EMERGENCE: 14 Wheeling Arctic Seabirds soaring across the Aurora Fjord + 1,800 wind-blown snow diamond crystals! */
+    if (i < 14u) {
+      float fi = float(i);
+      bool archFlock = (i >= 8u);
+      float ang = t * (archFlock ? 0.34 : 0.24) + fi * (archFlock ? 1.05 : 0.78);
+      vec3 ctr = archFlock ? vec3(-34.0, 13.5, WZ_ICE + 138.0) : vec3(4.0, 18.5, WZ_ICE + 148.0);
+      float rx = archFlock ? (16.0 + 4.0 * sin(fi * 2.3)) : (30.0 + 8.0 * sin(fi * 1.7));
+      float rz = archFlock ? (14.0 + 3.5 * cos(fi * 1.9)) : (22.0 + 6.0 * cos(fi * 2.1));
+      float by = ctr.y + (archFlock ? 4.2 : 6.2) * sin(ang * 1.3 + fi * 1.4) + (rnd.y - 0.5) * 3.5;
+      vec3 pos = vec3(ctr.x + cos(ang) * rx, by, ctr.z + sin(ang) * rz);
+      float dt = 0.06;
+      float ang2 = (t + dt) * (archFlock ? 0.34 : 0.24) + fi * (archFlock ? 1.05 : 0.78);
+      float by2 = ctr.y + (archFlock ? 4.2 : 6.2) * sin(ang2 * 1.3 + fi * 1.4) + (rnd.y - 0.5) * 3.5;
+      vec3 pos2 = vec3(ctr.x + cos(ang2) * rx, by2, ctr.z + sin(ang2) * rz);
+      vec3 vel = normalize(pos2 - pos);
+      /* Natural banking into elliptical turn + smooth gull-wingbeat flexure via sc.y! */
+      float bank = 0.34 * (archFlock ? 1.0 : 0.85);
+      vec3 up = normalize(vec3(-vel.z * bank, 1.0, vel.x * bank));
+      float flap = 0.58 + 0.58 * sin(t * (3.8 + 0.8 * rnd.x) + fi * 2.3);
+      float sc = (archFlock ? 1.25 : 1.50) + 0.35 * rnd.z;
+      writeInst(i, pos, vel, up, vec3(sc, sc * flap, sc), MESH_ID_DYN_BIRD, (i + 50u) & 0x3FFu, birdLo, birdHi);
+      return;
+    }
+
+    /* 1,800 Wind-Blown Sparkling Arctic Twilight Diamond-Dust Ice Crystals drifting right across the fjord air! */
+    float x = mix(-56.0, 56.0, fract(rnd.x + t * (0.018 + 0.014 * rnd.y)));
+    float z = mix(58.0, 178.0, rnd.y);
+    float y = mix(0.45, 28.0, fract(rnd.z - t * 0.008 + 0.04 * sin(t * 0.7 + rnd.x * TAU)));
+    vec3 pos = vec3(x, y, WZ_ICE + z);
+    vec3 dc = pos - camPos;
+    if (length(dc) < 4.4) pos += normalize(dc + vec3(0.01, 0.2, 0.01)) * 4.4;
+    vec3 spin = normalize(vec3(sin(t * 2.2 + float(i)), cos(t * 1.8 + float(i) * 0.7), sin(t * 2.6 + float(i) * 1.3)));
+    float sc = (0.42 + 0.78 * pow(rnd.z, 2.4)) * (1.0 + 0.16 * arp);
+    writeInst(i, pos, spin, vec3(0.0, 1.0, 0.0), vec3(sc), 24u /* MESH_DYN_CRYSTAL */, (i & 0x3FFu) | 0x200u, crysLo, crysHi);
+  // === [END OWNER: aurora-optics-designer] ===
 
   } else {
-    /* Acts III & V (Twilight / Halocline): tiny luminous drifting plankton / rising methane bubble streams */
+    /* === [OWNER: halocline-designer] === */
+    /* Act III TWILIGHT: 3 Sleek Deep-Sea Vampire Squids gliding gracefully along canyon flanks (clear of jellies & comb-jellies!) */
+    if (act == 2 && i < 3u) {
+      float fi = float(i);
+      float camLz = camPos.z - WZ_ABYSS;
+      /* Wide flank corridors framing the canyon walls & arches without ever blocking central jellies! */
+      float latOff = (i == 0u) ? -5.8 : ((i == 1u) ? 6.2 : -3.4);
+      float yOff   = (i == 0u) ?  1.55 : ((i == 1u) ? -2.35 : 3.55);
+      float sz  = camLz + 14.5 + fi * 5.8 + 2.0 * sin(t * 0.38 + fi * 2.15);
+      float sx  = 5.0 * sin(sz * 0.055) + latOff + 1.6 * cos(t * 0.42 + fi * 1.85);
+      float sy  = yOff + 0.95 * sin(t * 0.50 + fi * 1.50);
+      float dt  = 0.08;
+      float sz2 = camLz + 14.5 + 0.14 + fi * 5.8 + 2.0 * sin((t + dt) * 0.38 + fi * 2.15);
+      float sx2 = 5.0 * sin(sz2 * 0.055) + latOff + 1.6 * cos((t + dt) * 0.42 + fi * 1.85);
+      float sy2 = yOff + 0.95 * sin((t + dt) * 0.50 + fi * 1.50);
+      vec3 pos = vec3(sx, sy, WZ_ABYSS + sz);
+      /* Smooth avoidance around camera lens AND both Comb Jellies (c1 @ z=34.5, c2 @ z=49.5) so ZERO clipping ever occurs! */
+      vec3 dc = pos - camPos;
+      if (length(dc) < 9.5) pos += normalize(dc + vec3(latOff * 0.2, 0.2, 1.0)) * (9.5 - length(dc));
+      vec3 c1 = vec3(-2.4 + 1.0 * cos(t * 0.40), -0.3 + 0.8 * sin(t * 0.55), WZ_ABYSS + 34.5);
+      vec3 c2 = vec3( 2.8 + 0.9 * sin(t * 0.45), -0.7 + 0.8 * cos(t * 0.50), WZ_ABYSS + 49.5);
+      vec3 d1 = pos - c1; if (length(d1) < 5.5) pos += normalize(d1 + vec3(latOff, 0.4, 0.0)) * (5.5 - length(d1));
+      vec3 d2 = pos - c2; if (length(d2) < 5.5) pos += normalize(d2 + vec3(latOff, 0.4, 0.0)) * (5.5 - length(d2));
+      /* Smooth graceful forward swimming vector */
+      vec3 vel = normalize(vec3((sx2 - sx) * 2.2, (sy2 - sy) * 1.5, (sz2 - sz) * 1.2 + 0.12));
+      float bank = 0.22 * sin(t * 0.42 + fi * 1.85);
+      vec3 up = normalize(vec3(-vel.z * bank, 1.0, vel.x * bank));
+      float pulse = 1.0 + 0.09 * sin(t * 1.75 + fi * 2.3);
+      float sc = (i == 0u) ? 0.86 : ((i == 1u) ? 0.78 : 0.72);
+      writeInst(i, pos, vel, up, vec3(sc * pulse, sc * pulse, sc / sqrt(pulse)), MESH_ID_VSQUID, i + 40u, vsquidLo, vsquidHi);
+      return;
+    }
+
+    /* Acts III & V (Twilight / Halocline): bioluminescent krill + submerged crystal-geode bubble plumes & rim mist */
     float wz = (act == 2) ? WZ_ABYSS : WZ_BRINE;
     float z = mix(-18.0, 68.0, rnd.x);
-    float x = (rnd.y - 0.5) * 32.0 + 2.5 * sin(t * 0.3 + rnd.z * TAU);
-    float y = mix(-10.0, 14.0, fract(rnd.z + t * (act == 4 ? 0.06 : -0.02)));
+    float x = (rnd.y - 0.5) * 30.0 + 2.5 * sin(t * 0.3 + rnd.z * TAU);
+    float y = mix(-10.0, 12.0, fract(rnd.z + t * (act == 4 ? 0.06 : -0.02)));
     if (act == 4) {
-      float bang = floor(rnd.y * 16.0) * (TAU / 16.0) + 0.25;
-      float brad = 11.0 + 9.0 * fract(rnd.x * 7.3);
-      x = cos(bang) * brad + 0.30 * sin(t * 3.0 + y * 1.4 + float(i));
-      z = sin(bang) * brad + 0.30 * cos(t * 2.6 + y * 1.4 + float(i));
-      y = fract(rnd.z + t * (0.14 + 0.08 * rnd.x)) * 16.0 - 1.0;
+      if ((i & 1u) == 0u) {
+        /* Submerged emerald-cyan crystal-vent micro-bubbles rising gracefully beneath the brine mirror (y = -7.8..-0.25) */
+        float bang = rnd.y * TAU;
+        float brad = 2.2 + pow(rnd.x, 0.78) * 16.5;
+        x = cos(bang) * brad + 0.22 * sin(t * 2.2 + float(i));
+        z = sin(bang) * brad + 0.22 * cos(t * 1.9 + float(i));
+        y = -7.8 + fract(rnd.z + t * (0.09 + 0.06 * rnd.x)) * 7.5;
+      } else {
+        /* Above-water rising methane streams & brine cascade mist along outer rim */
+        float bang = floor(rnd.y * 12.0) * (TAU / 12.0) + 0.25;
+        float brad = 13.5 + 7.5 * fract(rnd.x * 7.3);
+        x = cos(bang) * brad + 0.30 * sin(t * 2.8 + float(i));
+        z = sin(bang) * brad + 0.30 * cos(t * 2.4 + float(i));
+        y = 0.2 + fract(rnd.z + t * (0.12 + 0.08 * rnd.x)) * 13.5;
+      }
     }
     vec3 pos = vec3(x, y, wz + z);
-    if (length(pos - camPos) < 3.5) pos.y += 5.0;
+    if (length(pos - camPos) < 3.5) pos.y += (act == 4 && pos.y < 0.0) ? -3.0 : 5.0;
     vec3 dir = normalize(vec3(sin(t + float(i)), 1.0, cos(t + float(i))));
-    float sc = 0.26 + 0.36 * rnd.x;
+    float sc = (act == 4 && pos.y < 0.0) ? (0.18 + 0.28 * rnd.x) : (0.26 + 0.36 * rnd.x);
     writeInst(i, pos, dir, vec3(0.0, 1.0, 0.0), vec3(sc), 24u, (i & 0x3FFu) | 0x400u, crysLo, crysHi);
+    /* === [/OWNER: halocline-designer] === */
   }
 }

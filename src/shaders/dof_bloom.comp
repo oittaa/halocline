@@ -40,7 +40,9 @@ void main() {
     dofCol = sum / wsum;
   }
 
-  /* 6-level Karis-thresholded multi-scale mip bloom (gorgeous halation around sun, magma & bioluminescence!) */
+  // === [OWNER: aurora-optics-designer] ===
+  /* 6-level Karis-thresholded multi-scale mip bloom + warm photographic emulsion halation */
+  int act = int((pc.flags >> 8u) & 0xFFu);
   vec3 bloom = vec3(0.0);
   const float bW[5] = float[5](0.36, 0.28, 0.20, 0.12, 0.08);
   for (int m = 1; m <= 5; m++) {
@@ -53,12 +55,32 @@ void main() {
            + textureLod(uTAA, uv + vec2(-stepUv.x, -stepUv.y), lod).rgb * 0.16;
     float lum = dot(b, vec3(0.2126, 0.7152, 0.0722));
     float knee = smoothstep(0.95, 3.2, lum);
-    bloom += b * knee * bW[m - 1];
+    vec3 bCol = b;
+    /* Subtle warm 35mm film-emulsion crimson-amber halation on widest bloom mip levels (magma & polar dusk!) */
+    if (m >= 4 && (act == 3 || act == 6)) {
+      float warm = sat((b.r - b.b) * 0.45);
+      bCol += vec3(0.42, 0.10, 0.02) * b.r * warm * 0.35;
+    }
+    bloom += bCol * knee * bW[m - 1];
   }
 
-  int act = int((pc.flags >> 8u) & 0xFFu);
-  float bloomStr = (act == 2 || act == 3) ? 0.24 : ((act == 5 || act == 6) ? 0.18 : 0.15);
-  vec3 outCol = dofCol + bloom * bloomStr;
+  /* Subtle 7-Tap Horizontal Anamorphic Specular Glint Streak on ultra-bright HDR highlights (lum > 2.6)! */
+  vec3 streak = vec3(0.0);
+  const float sW[4] = float[4](0.34, 0.24, 0.15, 0.08);
+  vec2 sStep = vec2(invRes.x * 10.5, 0.0);
+  for (int k = -3; k <= 3; k++) {
+    vec2 suv = clamp(uv + sStep * float(k), vec2(0.002), vec2(0.998));
+    vec3 sp = textureLod(uTAA, suv, 2.0).rgb;
+    float sl = dot(sp, vec3(0.2126, 0.7152, 0.0722));
+    float sk = smoothstep(2.5, 6.2, sl);
+    streak += sp * sk * sW[abs(k)];
+  }
+  vec3 streakTint = (act == 3) ? vec3(1.0, 0.80, 0.58) : vec3(0.76, 0.90, 1.0);
+  float streakStr = (act == 6 || act == 3) ? 0.095 : 0.068;
+
+  float bloomStr = (act == 2 || act == 3) ? 0.23 : ((act == 5 || act == 6) ? 0.17 : 0.15);
+  vec3 outCol = dofCol + bloom * bloomStr + streak * streakTint * streakStr;
+  // === [END OWNER: aurora-optics-designer] ===
   if (any(isnan(outCol)) || any(isinf(outCol))) outCol = vec3(0.0);
 
   imageStore(imgBloom, px, vec4(outCol, center.a));

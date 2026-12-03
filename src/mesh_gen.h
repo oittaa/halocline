@@ -40,7 +40,20 @@ enum {
   MAT_BRINE_CARBONATE = 12,
   MAT_GLACIAL_ICE     = 13,
   MAT_ICE_CRYSTAL     = 14,
-  MAT_NARWHAL         = 15
+  MAT_NARWHAL         = 15,
+  /* === [OWNER: magma-cryo-designer] === */
+  MAT_TUBEWORM        = 16,
+  MAT_MINERAL_CRYSTAL = 17,
+  MAT_POLAR_BENTHIC   = 18,
+  MAT_AIR_BUBBLE      = 19,
+  /* === [/OWNER: magma-cryo-designer] === */
+  /* === [OWNER: halocline-designer] === */
+  MAT_BRINE_CRYSTAL   = 20,
+  MAT_VSQUID          = 21,
+  /* === [/OWNER: halocline-designer] === */
+  /* === [OWNER: aurora-optics-designer] === */
+  MAT_SEABIRD         = 22
+  /* === [END OWNER: aurora-optics-designer] === */
 };
 
 #define WZ_REEF  0.0f
@@ -93,6 +106,32 @@ enum {
   MESH_ICE_ARCH,
   MESH_BRINICLE,
   MESH_DYN_NARWHAL,
+  /* === [OWNER: halocline-designer] (indices 32..39) === */
+  MESH_DYN_VSQUID,         /* 32: Sculpted 3D Deep-Sea Vampire Squid (matches MESH_ID_VSQUID in common.glsl) */
+  MESH_BRINE_CRYSTALS,     /* 33: Naica-style Faceted Selenite Hexagonal Crystal Cathedral Cluster */
+  MESH_BRINE_RIBS,         /* 34: L3-SDF Sunken Calcified Travertine Skeletal Arch-Ribs */
+  MESH_CENOTE_VAULT,       /* 35: L3-SDF Carved Cenote Sinkhole Vault w/ Jagged Skylight Oculus */
+  MESH_STALACTITE_CURTAIN, /* 36: Hanging Fluted Travertine Dripstone Stalactite Chandelier */
+  MESH_ABYSS_ARCH,         /* 37: L3-SDF Fractured Hexagonal Basalt Organ-Pipe Abyssal Rift Arch */
+  MESH_BASALT_PILLAR,      /* 38: Giant's Causeway 7-Column Fractured Hexagonal Obsidian Monolith */
+  MESH_SEA_FAN,            /* 39: Branching Bioluminescent Deep-Sea Gorgonian Sea-Fan & Sea-Pen */
+  /* === [/OWNER: halocline-designer] === */
+  /* === [OWNER: magma-cryo-designer] (indices 40..47) === */
+  MESH_LAVAFALL,           /* 40: Terrain-Conformed Basalt-Chute Molten Lava Cascades */
+  MESH_TUBEWORM0,          /* 41: Giant Hydrothermal Tube Worm Colony variant 0 */
+  MESH_TUBEWORM1,          /* 42: Giant Hydrothermal Tube Worm Colony variant 1 */
+  MESH_VENT_CRYSTAL,       /* 43: Hydrothermal Barite & Golden Pyrite Crystal Starburst */
+  MESH_POLAR_SEASTAR,      /* 44: Sculpted Antarctic Sea-Star Colony */
+  MESH_ANCHOR_ICE_FLOWER,  /* 45: Anchor-Ice Hoarfrost Platelet Rosette */
+  MESH_POLAR_SPONGE,       /* 46: Giant Antarctic Volcano Glass Sponges */
+  MESH_DYN_BUBBLE,         /* 47: Dynamic Underwater Micro-Bubble (matches MESH_ID_DYN_BUBBLE in common.glsl) */
+  /* === [/OWNER: magma-cryo-designer] === */
+  /* === [OWNER: aurora-optics-designer] (indices 48..51) === */
+  MESH_ICEBERG3,           /* 48: Tilted Tabular Greenland Calving Monolith */
+  MESH_BRASH_ICE,          /* 49: Floating Angular Brash-Ice & Calved Growler Cluster */
+  MESH_REEF_SEAFAN,        /* 50: Delicate Lacy Gorgonian Reef Sea-Fan Coral */
+  MESH_DYN_BIRD,           /* 51: Dynamic Arctic Seabird (matches MESH_ID_DYN_BIRD in common.glsl) */
+  /* === [END OWNER: aurora-optics-designer] === */
   MESH_COUNT
 };
 
@@ -366,7 +405,17 @@ static float reef_height(float x, float z) {
   /* Eroded karst boulders & reef steps on canyon slopes */
   float rock_m = mg_smooth(6.0f, 14.0f, d);
   base += rock_m * (0.55f * mg_ridge(x * 0.36f, z * 0.36f, 3) - 0.18f);
-  base -= mg_smooth(64.0f, 96.0f, z) * 34.0f;
+  /* === [OWNER: aurora-optics-designer] === */
+  /* Monumental Act 1 Continental Shelf Drop-Off Escarpment (z=58..105):
+   * Central pelagic gateway plunges -36m into the midnight abyss while sheer stratified
+   * flanking reef headlands (d > 13m) tower dramatically on both sides of the precipice! */
+  float drop_z = mg_smooth(60.0f, 86.0f, z);
+  float flank_cliff = mg_smooth(12.2f, 20.5f, d) * (1.0f - mg_smooth(90.0f, 110.0f, z));
+  float cliff_lift = flank_cliff * mg_smooth(52.0f, 68.0f, z);
+  float cliff_strata = floorf((base + 18.0f) * 0.55f) * 0.65f + 0.45f * sinf(z * 0.32f + x * 0.18f);
+  base -= drop_z * (36.0f * (1.0f - 0.84f * flank_cliff));
+  base += cliff_lift * (6.8f + 1.8f * mg_ridge(x * 0.11f, z * 0.11f, 3) + 0.55f * cliff_strata);
+  /* === [END OWNER: aurora-optics-designer] === */
   return base;
 }
 
@@ -383,18 +432,29 @@ static float magma_height(float x, float z) {
   return -12.0f + fissure + walls + crags + pillows * mg_smooth(2.5f, 10.0f, d);
 }
 
+/* === [OWNER: halocline-designer] === */
 static float brine_height(float x, float z) {
   float r = sqrtf(x * x + z * z);
   float ang = atan2f(z, x);
   float rim_r = 24.0f + 4.0f * sinf(ang * 3.0f + 0.6f) + 2.2f * cosf(ang * 5.0f);
-  float basin = -7.5f * (1.0f - mg_smooth(rim_r - 9.0f, rim_r + 1.5f, r));
-  float shore = mg_smooth(rim_r - 1.5f, rim_r + 14.0f, r) * 15.0f;
+  /* Multi-tiered sunken Pamukkale rimstone amphitheater descending to -8.6m central crystal abyss! */
+  float deep_bowl = -8.6f * (1.0f - mg_smooth(rim_r - 12.5f, rim_r - 0.5f, r));
+  float mid_step  =  1.65f * mg_smooth(10.5f, 15.0f, r) * (1.0f - mg_smooth(19.5f, 23.0f, r));
+  float sub_terr  =  0.48f * sinf(r * 1.45f + mg_fbm(x * 0.16f, z * 0.16f, 3) * 2.4f) * (1.0f - mg_smooth(rim_r - 3.0f, rim_r + 1.0f, r));
+  /* Raised sculpted radiating mineral vent mounds & sunken travertine ridges below y=0 */
+  float vent_mounds = mg_ridge(x * 0.15f + 2.1f, z * 0.15f - 1.3f, 3) * 1.55f * (1.0f - mg_smooth(12.0f, 21.0f, r));
+  /* Guaranteed deep clear plunge depression around camera dive point (+4.5, +5.1) */
+  float d_plunge = sqrtf((x - 4.5f) * (x - 4.5f) + (z - 5.1f) * (z - 5.1f));
+  float plunge_clear = 1.0f - mg_smooth(2.5f, 6.0f, d_plunge);
+  float basin = deep_bowl + (mid_step + sub_terr + vent_mounds) * (1.0f - 0.85f * plunge_clear);
+  float shore = mg_smooth(rim_r - 1.5f, rim_r + 14.0f, r) * 16.0f;
   /* Stepped Pamukkale-like travertine rimstone terrace shelves along the shoreline! */
   float tr_raw = r * 1.55f + mg_fbm(x * 0.14f, z * 0.14f, 3) * 3.2f;
-  float terr = (sinf(tr_raw) + 0.35f * sinf(tr_raw * 2.0f)) * 0.52f * mg_smooth(rim_r - 5.5f, rim_r + 4.5f, r);
-  float crag = mg_ridge(x * 0.12f, z * 0.12f, 4) * 2.6f + mg_fbm(x * 0.05f, z * 0.05f, 4) * 2.1f;
-  return basin + shore + terr + crag * (0.25f + 0.85f * mg_smooth(rim_r - 6.0f, rim_r + 6.0f, r));
+  float terr = (sinf(tr_raw) + 0.35f * sinf(tr_raw * 2.0f)) * 0.58f * mg_smooth(rim_r - 5.5f, rim_r + 4.5f, r);
+  float crag = mg_ridge(x * 0.12f, z * 0.12f, 4) * 2.7f + mg_fbm(x * 0.05f, z * 0.05f, 4) * 2.1f;
+  return basin + shore + terr + crag * (0.20f + 0.85f * mg_smooth(rim_r - 6.0f, rim_r + 6.0f, r));
 }
+/* === [/OWNER: halocline-designer] === */
 
 /* Exact bilinear sampler for hydraulically eroded terrain grids -> ZERO floating plants or corals! */
 static float sample_grid_H(const float *H, int NX, int NZ, float x0, float x1, float z0, float z1, float x, float z) {
@@ -456,22 +516,26 @@ static void add_chimney_spire(uint32_t base_v, float ox, float oz, float H, floa
       out_mouth[3] = taper * 0.86f;
     }
     /* Dramatic asymmetric overhanging hydrothermal pagoda mineral flanges (real Loki's Castle diffusers!) */
-    float f_wave = sinf(t * (17.0f + (seed_k % 5) * 2.5f) + seed_k * 1.4f);
-    float flange_t = powf(mg_clamp(f_wave, 0.0f, 1.0f), 4.0f) * (1.0f - 0.35f * t) * mg_smooth(0.12f, 0.28f, t) * (1.0f - mg_smooth(0.86f, 0.96f, t));
+    // === [OWNER: magma-cryo-designer] ===
+    float f_wave = sinf(t * (20.0f + (seed_k % 5) * 3.0f) + seed_k * 1.4f);
+    float flange_t = powf(mg_clamp(f_wave, 0.0f, 1.0f), 3.4f) * (1.0f - 0.30f * t) * mg_smooth(0.10f, 0.24f, t) * (1.0f - mg_smooth(0.86f, 0.96f, t));
+    /* Stepped stratified sulfide accretion rings for crisp mineral architecture (zero smooth blobby tubes!) */
+    float strata_step = 0.09f * sinf(t * 48.0f + seed_k * 2.1f) * (1.0f - 0.5f * t);
     for (int ia = 0; ia < NA; ia++) {
       float ang = (float)ia * MG_TAU / (float)NA;
       float ca = cosf(ang), sa = sinf(ang);
       float crag  = mg_ridge(ca * 2.1f + seed_k * 3.1f, t * 5.2f + sa * 1.8f, 4);
-      float flute = 0.12f * sinf(ang * 7.0f + t * 4.0f + seed_k) + 0.07f * cosf(ang * 13.0f - t * 6.0f);
-      /* Pagoda flange juts out asymmetrically like real mineral beehive shelves */
-      float f_ang = mg_smooth(0.28f, 0.75f, mg_noise2(ca * 1.6f + seed_k, t * 4.5f + sa * 1.6f));
-      float shelf = flange_t * f_ang * (0.95f + 0.65f * crag) * R0 * 0.52f;
-      float r = taper * (0.68f + 0.44f * crag + flute) + shelf;
+      float flute = 0.14f * sinf(ang * 7.0f + t * 4.0f + seed_k) + 0.08f * cosf(ang * 13.0f - t * 6.0f);
+      /* Pronounced Loki's Castle overhanging beehive diffuser ledges with serrated mineral stalactite rims! */
+      float f_ang = mg_smooth(0.22f, 0.72f, mg_noise2(ca * 1.5f + seed_k, t * 4.2f + sa * 1.5f));
+      float rim_teeth = 0.85f + 0.28f * powf(0.5f + 0.5f * cosf(ang * 11.0f + seed_k * 1.7f), 2.0f);
+      float shelf = flange_t * f_ang * rim_teeth * (1.05f + 0.65f * crag) * R0 * 0.78f;
+      float r = taper * (0.68f + 0.44f * crag + flute + strata_step) + shelf;
       float y_drop = 0.0f;
       if (iy == NY - 1) { r *= 0.65f; y_drop = -0.30f; }
       else if (iy == NY) { r *= 0.22f; y_drop = -1.60f; }
-      /* Slightly drooping outer underside on pagoda shelves */
-      float shelf_droop = -shelf * 0.32f;
+      /* Concave overhanging beehive underside droop */
+      float shelf_droop = -shelf * 0.42f;
       /* Soft natural uneven eroded mineral rim (never pointy zigzag sawteeth!) */
       float rimJag = (0.34f * mg_fbm(ca * 1.6f + seed_k * 1.7f, sa * 1.6f - seed_k, 3) + 0.16f * sinf(ang * 3.0f + seed_k)) * powf(t, 3.0f);
       float y = -4.0f + t * (H + 4.0f) + rimJag + shelf_droop + y_drop;
@@ -480,6 +544,7 @@ static void add_chimney_spire(uint32_t base_v, float ox, float oz, float H, floa
       geo_col(0.12f, 0.10f, 0.09f, (float)MAT_SULFIDE_CHIMNEY);
       geo_v(leanx + ca * r, y, leanz + sa * r, ang, uvy);
     }
+    // === [/OWNER: magma-cryo-designer] ===
   }
   geo_add_lathe_tris(st, NY, NA, 0);
 }
@@ -755,117 +820,213 @@ static void col_hoodoo(float x, float y, float z, float nx, float ny, float nz, 
   *u = x * 0.2f; *vv = y * 0.2f;
 }
 
-/* L3 SDF #4: Razor-Sharp Chiseled Faceted Arctic Cathedral Iceberg with Gothic Sea-Ice Arch & Undercut Grotto! */
+/* === [OWNER: aurora-optics-designer] === */
+/* L3 SDF #4: Razor-Chiseled Faceted Arctic Cathedral Icebergs (0=Gothic Sea-Arch, 1=Twin-Needle Grotto, 2=Tilted Tabular Calving Monolith!) */
 static float sdf_iceberg(float x, float y, float z, int variant) {
   float d;
+  const float kF = 0.14f; /* tight crystalline cleavage edge bevel — flat fractured glass faces, ZERO blobby lumps! */
   if (variant == 0) {
     /* Variant 0: Chiseled Faceted Cathedral Iceberg with Tall Left Crystal Spire, Cleaved Right Buttress & Gothic Sea-Arch! */
-    float lx = x + 9.2f, lz = z + 0.8f;
-    float dA =       0.78f * lx + 0.28f * lz + 0.56f * y - 13.8f;
-    dA = mg_smax(dA, -0.82f * lx + 0.22f * lz + 0.53f * y - 13.6f, 0.42f);
-    dA = mg_smax(dA,  0.20f * lx + 0.84f * lz + 0.50f * y - 12.8f, 0.42f);
-    dA = mg_smax(dA, -0.18f * lx - 0.80f * lz + 0.57f * y - 13.9f, 0.42f);
-    dA = mg_smax(dA,  0.54f * lx - 0.56f * lz + 0.62f * y - 14.8f, 0.42f);
-    dA = mg_smax(dA, -0.50f * lx + 0.54f * lz + 0.67f * y - 15.8f, 0.42f);
+    float lx = x + 9.8f, lz = z + 0.6f;
+    float dA =       0.80f * lx + 0.28f * lz + 0.53f * y - 13.6f;
+    dA = mg_smax(dA, -0.84f * lx + 0.22f * lz + 0.50f * y - 13.4f, kF);
+    dA = mg_smax(dA,  0.20f * lx + 0.86f * lz + 0.47f * y - 12.6f, kF);
+    dA = mg_smax(dA, -0.18f * lx - 0.82f * lz + 0.54f * y - 13.8f, kF);
+    dA = mg_smax(dA,  0.56f * lx - 0.54f * lz + 0.63f * y - 15.2f, kF);
+    dA = mg_smax(dA, -0.52f * lx + 0.56f * lz + 0.65f * y - 15.8f, kF);
 
-    float rx = x - 10.0f, rz = z - 1.0f;
-    float dB =       0.80f * rx - 0.24f * rz + 0.55f * y - 10.6f;
-    dB = mg_smax(dB, -0.78f * rx - 0.28f * rz + 0.56f * y - 10.8f, 0.42f);
-    dB = mg_smax(dB,  0.22f * rx + 0.82f * rz + 0.53f * y - 10.2f, 0.42f);
-    dB = mg_smax(dB, -0.20f * rx - 0.82f * rz + 0.54f * y - 10.4f, 0.42f);
-    dB = mg_smax(dB,  0.14f * rx + 0.12f * rz + 0.98f * y - 17.8f, 0.42f);
+    float rx = x - 10.4f, rz = z - 0.8f;
+    float dB =       0.82f * rx - 0.24f * rz + 0.52f * y - 10.4f;
+    dB = mg_smax(dB, -0.80f * rx - 0.26f * rz + 0.54f * y - 10.8f, kF);
+    dB = mg_smax(dB,  0.22f * rx + 0.84f * rz + 0.50f * y - 10.0f, kF);
+    dB = mg_smax(dB, -0.20f * rx - 0.84f * rz + 0.51f * y - 10.2f, kF);
+    dB = mg_smax(dB,  0.24f * rx + 0.16f * rz + 0.96f * y - 17.6f, kF); /* sharp slanted cleaved roof! */
 
-    /* Cleaved faceted arch bridge spanning between the two glacier towers */
-    float bx = x - 0.4f, bz = z;
-    float dBr =      fabsf(bx) - 11.8f;
-    dBr = mg_smax(dBr, fabsf(bz) - 7.6f, 0.55f);
-    dBr = mg_smax(dBr, 0.96f * y + 0.22f * bx - 13.4f, 0.55f);
-    dBr = mg_smax(dBr, -y - 9.0f, 0.55f);
+    /* Cleaved faceted gable arch bridge spanning between the two glacier towers */
+    float bx = x - 0.3f, bz = z;
+    float dBr =      fabsf(bx) - 12.0f;
+    dBr = mg_smax(dBr, fabsf(bz) - 7.2f, 0.18f);
+    dBr = mg_smax(dBr, 0.94f * y + 0.24f * bx + 0.22f * fabsf(bz) - 14.6f, 0.18f);
+    dBr = mg_smax(dBr, -y - 10.0f, 0.35f);
 
-    d = mg_smin(mg_smin(dA, dB, 1.15f), dBr, 1.25f);
-    d = mg_smax(d, -y - 9.8f, 0.80f); /* submerged sapphire glacier keel */
+    d = mg_smin(mg_smin(dA, dB, 0.38f), dBr, 0.42f);
+    d = mg_smax(d, -y - 10.6f, 0.45f); /* deep submerged sapphire glacier keel */
 
     /* Carve a dramatic towering pointed GOTHIC SEA-ICE ARCH clean through the glacier span! */
-    float ax = fabsf(x - 0.6f);
-    float arch_h = 10.2f - 0.18f * ax * ax - 0.65f * ax;
-    float d_arch = mg_smax(ax - 6.0f, y - arch_h, 0.75f);
-    d_arch = mg_smax(d_arch, -y - 4.5f, 0.65f);
-    d = mg_smax(d, -d_arch, 0.65f);
-  } else {
-    /* Variant 1: Jagged Twin-Spire Faceted Glacier Cathedral with Cleaved Tabular Cliff & Sapphire Wave-Grotto! */
-    float lx = x + 5.2f, lz = z + 1.5f;
-    float dA =       0.84f * lx + 0.24f * lz + 0.48f * y - 13.6f;
-    dA = mg_smax(dA, -0.78f * lx + 0.30f * lz + 0.55f * y - 15.2f, 0.40f);
-    dA = mg_smax(dA,  0.18f * lx + 0.84f * lz + 0.51f * y - 14.0f, 0.40f);
-    dA = mg_smax(dA, -0.22f * lx - 0.82f * lz + 0.52f * y - 14.4f, 0.40f);
-    dA = mg_smax(dA,  0.52f * lx - 0.54f * lz + 0.66f * y - 17.8f, 0.40f);
+    float ax = fabsf(x - 0.5f);
+    float arch_h = 11.2f - 0.17f * ax * ax - 0.70f * ax;
+    float d_arch = mg_smax(ax - 6.3f, y - arch_h, 0.32f);
+    d_arch = mg_smax(d_arch, -y - 5.2f, 0.40f);
+    d = mg_smax(d, -d_arch, 0.24f);
+  } else if (variant == 1) {
+    /* Variant 1: Jagged Twin-Needle Faceted Glacier Cathedral with Cleaved Tabular Shoulder & Sapphire Wave-Grotto! */
+    float lx = x + 4.8f, lz = z + 1.2f;
+    float dA =       0.86f * lx + 0.24f * lz + 0.45f * y - 13.0f;
+    dA = mg_smax(dA, -0.80f * lx + 0.28f * lz + 0.53f * y - 15.0f, kF);
+    dA = mg_smax(dA,  0.18f * lx + 0.86f * lz + 0.48f * y - 13.6f, kF);
+    dA = mg_smax(dA, -0.22f * lx - 0.84f * lz + 0.50f * y - 14.0f, kF);
+    dA = mg_smax(dA,  0.54f * lx - 0.54f * lz + 0.64f * y - 17.8f, kF);
 
-    /* Secondary sharp offset glacier needle pinnacle */
-    float px = x - 6.8f, pz = z + 5.0f;
-    float dP =       0.82f * px - 0.26f * pz + 0.51f * y - 10.4f;
-    dP = mg_smax(dP, -0.80f * px - 0.20f * pz + 0.56f * y - 11.2f, 0.40f);
-    dP = mg_smax(dP,  0.24f * px + 0.82f * pz + 0.52f * y - 10.6f, 0.40f);
-    dP = mg_smax(dP, -0.22f * px - 0.80f * pz + 0.56f * y - 11.2f, 0.40f);
+    /* Secondary sharp offset crystalline blade pinnacle */
+    float px = x - 7.2f, pz = z + 4.8f;
+    float dP =       0.84f * px - 0.26f * pz + 0.48f * y - 10.2f;
+    dP = mg_smax(dP, -0.82f * px - 0.20f * pz + 0.54f * y - 11.2f, kF);
+    dP = mg_smax(dP,  0.24f * px + 0.84f * pz + 0.49f * y - 10.4f, kF);
+    dP = mg_smax(dP, -0.22f * px - 0.82f * pz + 0.53f * y - 11.0f, kF);
 
     /* Dramatic sheer tilted tabular glacial shoulder cliff */
-    float tx = x - 8.5f, tz = z - 4.5f;
-    float dT =       0.92f * tx + 0.32f * tz - 11.2f;
-    dT = mg_smax(dT, -0.94f * tx + 0.26f * tz - 12.0f, 0.45f);
-    dT = mg_smax(dT,  0.28f * tx + 0.92f * tz - 10.8f, 0.45f);
-    dT = mg_smax(dT, -0.24f * tx - 0.94f * tz - 11.4f, 0.45f);
-    dT = mg_smax(dT,  0.96f * y - 0.24f * tx + 0.14f * tz - 10.6f, 0.45f);
+    float tx = x - 8.8f, tz = z - 4.8f;
+    float dT =       0.94f * tx + 0.30f * tz - 11.0f;
+    dT = mg_smax(dT, -0.95f * tx + 0.24f * tz - 11.8f, 0.16f);
+    dT = mg_smax(dT,  0.26f * tx + 0.94f * tz - 10.6f, 0.16f);
+    dT = mg_smax(dT, -0.24f * tx - 0.95f * tz - 11.2f, 0.16f);
+    dT = mg_smax(dT,  0.96f * y - 0.24f * tx + 0.14f * tz - 11.4f, 0.16f);
 
-    d = mg_smin(mg_smin(dA, dP, 0.95f), dT, 1.05f);
-    d = mg_smax(d, -y - 10.0f, 0.80f);
+    d = mg_smin(mg_smin(dA, dP, 0.34f), dT, 0.38f);
+    d = mg_smax(d, -y - 10.6f, 0.45f);
 
-    /* Deep sculpted sapphire sea-cave grotto undercut at waterline */
-    float gx = x - 2.0f, gy = y - 1.8f, gz = z - 9.2f;
-    float d_cave = sqrtf(gx * gx * 0.48f + gy * gy * 0.92f + gz * gz * 0.42f) - 4.8f;
-    d = mg_smax(d, -d_cave, 0.70f);
+    /* Deep sculpted faceted sapphire sea-cave grotto undercut at waterline */
+    float gx = x - 1.8f, gy = y - 1.9f, gz = z - 8.8f;
+    float d_cave = sqrtf(gx * gx * 0.46f + gy * gy * 0.88f + gz * gz * 0.42f) - 4.9f;
+    d = mg_smax(d, -d_cave, 0.28f);
+  } else {
+    /* Variant 2 (MESH_ICEBERG3): Colossal Tilted Tabular Greenland Calving Monolith with Sheer Cliff & V-Crevasse! */
+    float dM =       0.94f * x + 0.34f * z - 16.5f;
+    dM = mg_smax(dM, -0.92f * x + 0.39f * z - 17.2f, kF);
+    dM = mg_smax(dM,  0.24f * x + 0.97f * z - 11.6f, kF);
+    dM = mg_smax(dM, -0.32f * x - 0.95f * z - 12.4f, kF);
+    dM = mg_smax(dM,  0.66f * x - 0.75f * z - 14.8f, kF);
+    dM = mg_smax(dM, -0.68f * x - 0.73f * z - 15.2f, kF);
+    /* Iconic 11-degree tilted snow-table crown */
+    dM = mg_smax(dM,  0.98f * y + 0.19f * x - 0.08f * z - 16.2f, 0.18f);
+
+    /* Stepped lower calved front terrace bench */
+    float bx = x - 7.8f, bz = z - 6.2f;
+    float dS =       0.92f * bx + 0.38f * bz - 9.4f;
+    dS = mg_smax(dS, -0.90f * bx + 0.42f * bz - 9.8f, kF);
+    dS = mg_smax(dS,  0.30f * bx + 0.95f * bz - 8.2f, kF);
+    dS = mg_smax(dS, -0.28f * bx - 0.96f * bz - 8.4f, kF);
+    dS = mg_smax(dS,  0.99f * y - 0.12f * bx - 8.2f, 0.16f);
+
+    d = mg_smin(dM, dS, 0.35f);
+    d = mg_smax(d, -y - 10.6f, 0.45f);
+
+    /* Sharp diagonal crystalline V-notch calving crevasse splitting the upper cliff face! */
+    float cx = (x - 1.8f) * 0.92f + z * 0.38f;
+    float d_crev = mg_smax(fabsf(cx) - (0.65f + fmaxf(y - 3.5f, 0.0f) * 0.24f), 3.8f - y, 0.22f);
+    d = mg_smax(d, -d_crev, 0.20f);
   }
 
-  /* Crisp ocean wave-cut concave alcove notch right at waterline (y = -0.8..+2.2) */
-  float notch = 2.65f * expf(-powf((y - 0.65f) / 1.45f, 2.0f));
+  /* Crisp ocean wave-cut concave alcove notch right at waterline (y = -0.6..+2.0) */
+  float notch = 2.05f * expf(-powf((y - 0.50f) / 1.15f, 2.0f));
   d += notch;
 
-  /* Sharp faceted crystalline cleavage ridges, diagonal fracture steps & concave ablation dimples! */
-  float sgn = (variant == 0) ? 1.0f : -1.0f;
-  float rdg = mg_ridge3(x * 0.15f + variant * 5.3f, y * 0.17f, z * 0.15f, 3) - 0.58f;
-  float cleave = fabsf(sinf((x * 0.24f + y * 0.19f * sgn - z * 0.16f) * 2.4f)) - 0.5f;
-  float fluting = (1.0f - fabsf(sinf(x * 0.55f + z * 0.45f + mg_fbm3(x * 0.12f, y * 0.08f, z * 0.12f, 2) * 1.8f))) * 0.55f;
-  d += rdg * 2.35f + cleave * 0.72f - fluting * mg_smooth(2.0f, 12.0f, y);
+  /* Organic aperiodic crystalline cleavage facets + subtle conchoidal ablation hollows (ZERO periodic stair-step stripes!) */
+  float v_mask = mg_smooth(-0.5f, 3.0f, y);
+  float wx = x * 0.13f + mg_fbm3(x * 0.06f, y * 0.06f, z * 0.06f, 2) * 1.15f;
+  float wy = y * 0.12f + mg_fbm3(z * 0.06f + 3.1f, x * 0.06f, y * 0.06f, 2) * 0.95f;
+  float wz = z * 0.13f;
+  float conch = (mg_ridge3(wx + variant * 4.7f, wy, wz, 3) - 0.54f) * 0.92f;
+  float crack = (mg_fbm3(x * 0.22f + variant * 2.3f, y * 0.18f, z * 0.22f, 2)) * 0.42f * v_mask;
+  d += conch + crack;
   return d;
 }
 static void col_iceberg(float x, float y, float z, float nx, float ny, float nz, float ao, int v,
                         float *r, float *g, float *b, float *u, float *vv) {
   (void)nx; (void)nz; (void)v;
-  float snow = mg_smooth(0.55f, 0.84f, ny);
-  float c = 0.42f + 0.58f * ao;
-  *r = (0.28f + 0.66f * snow) * c;
-  *g = (0.68f + 0.28f * snow) * c;
-  *b = (0.96f + 0.04f * snow) * c;
+  float snow = mg_smooth(0.62f, 0.88f, ny);
+  float c = 0.38f + 0.62f * ao;
+  *r = (0.24f + 0.72f * snow) * c;
+  *g = (0.64f + 0.32f * snow) * c;
+  *b = c; /* preserve exact L3-SDF 3D cavity AO in .b for shader! */
   *u = x * 0.08f; *vv = (y + z) * 0.08f;
 }
 
 /* L3 SDF #5: Sharp Cleaved Polygonal Arctic Pack-Ice Floe with Undercut Submerged Blue-Ice Keel! */
 static float sdf_ice_floe(float x, float y, float z, int variant) {
   (void)variant;
-  /* Angular fractured 6-sided polygonal sea-ice slab (real calved brash-ice geometry!) */
+  /* Crisp angular 6-sided fractured sea-ice slab with razor-beveled walls */
   float d =        0.92f * x + 0.38f * z - 6.4f;
-  d = mg_smax(d, -0.88f * x + 0.46f * z - 6.6f, 0.35f);
-  d = mg_smax(d,  0.34f * x + 0.94f * z - 5.9f, 0.35f);
-  d = mg_smax(d, -0.40f * x - 0.91f * z - 6.2f, 0.35f);
-  d = mg_smax(d,  0.76f * x - 0.65f * z - 6.1f, 0.35f);
-  d = mg_smax(d, -0.74f * x - 0.67f * z - 6.3f, 0.35f);
-  /* Crisp wave-undercut rim at waterline + thick submerged blue keel + flat snow deck w/ pressure ridge */
-  float undercut = 0.78f * expf(-powf((y + 0.10f) / 0.48f, 2.0f));
-  d += undercut + fmaxf(-y, 0.0f) * 0.38f;
-  float top = 0.82f + 0.42f * (mg_ridge3(x * 0.32f, 0.5f, z * 0.32f, 2) - 0.4f);
-  d = mg_smax(d, y - top, 0.24f);
-  d = mg_smax(d, -y - 2.35f, 0.42f);
-  d += (mg_ridge3(x * 0.48f, y * 0.65f, z * 0.48f, 2) - 0.55f) * 0.32f;
+  d = mg_smax(d, -0.88f * x + 0.46f * z - 6.6f, 0.16f);
+  d = mg_smax(d,  0.34f * x + 0.94f * z - 5.9f, 0.16f);
+  d = mg_smax(d, -0.40f * x - 0.91f * z - 6.2f, 0.16f);
+  d = mg_smax(d,  0.76f * x - 0.65f * z - 6.1f, 0.16f);
+  d = mg_smax(d, -0.74f * x - 0.67f * z - 6.3f, 0.16f);
+  /* Crisp wave-undercut rim at waterline + thick submerged blue keel + wind-sculpted pressure ridge */
+  float undercut = 0.72f * expf(-powf((y + 0.08f) / 0.42f, 2.0f));
+  d += undercut + fmaxf(-y, 0.0f) * 0.34f;
+  float top = 0.72f + 0.38f * (mg_ridge3(x * 0.28f, 0.5f, z * 0.28f, 2) - 0.42f);
+  d = mg_smax(d, y - top, 0.14f);
+  d = mg_smax(d, -y - 2.65f, 0.28f);
+  d += (mg_ridge3(x * 0.45f, y * 0.60f, z * 0.45f, 2) - 0.55f) * 0.18f;
   return d;
 }
+
+/* Helper: Angular beveled floating brash-ice / calved growler block (submerged sapphire keel + sharp cleaved crown!) */
+static void add_brash_chunk(uint32_t base_v, float ox, float oz, float rad, float h_top, float h_bot, float yaw, int seed) {
+  const int NA = 7;
+  uint32_t st = g_geo.nv - base_v;
+  float cy = cosf(yaw), sy = sinf(yaw);
+  float ys[4] = { -h_bot, -0.05f, h_top * 0.78f, h_top };
+  float rs[4] = { 0.52f,  1.06f,  0.88f,        0.18f };
+  for (int iy = 0; iy < 4; iy++) {
+    for (int ia = 0; ia < NA; ia++) {
+      float a = (float)ia * MG_TAU / (float)NA;
+      float jitter = 0.76f + 0.48f * mg_hash2(ia * 13 + seed * 7, iy * 5 + seed * 3);
+      float lx = cosf(a) * rad * rs[iy] * jitter;
+      float lz = sinf(a) * rad * rs[iy] * jitter;
+      float wx = ox + lx * cy - lz * sy;
+      float wz = oz + lx * sy + lz * cy;
+      float wy = ys[iy] + (iy >= 2 ? (0.14f * h_top * sinf(a * 2.0f + seed)) : 0.0f);
+      float ao = (iy >= 2) ? 0.92f : 0.68f;
+      geo_col(0.32f, 0.74f, ao, (float)MAT_GLACIAL_ICE);
+      geo_v(wx, wy, wz, (float)ia / (float)NA, (float)iy / 3.0f);
+    }
+  }
+  geo_add_lathe_tris(st, 3, NA, 0);
+  /* Seal top & bottom polygon caps */
+  uint32_t top_c = g_geo.nv - base_v;
+  geo_col(0.88f, 0.94f, 0.96f, (float)MAT_GLACIAL_ICE);
+  geo_v(ox, h_top * 1.04f, oz, 0.5f, 1.0f);
+  uint32_t bot_c = g_geo.nv - base_v;
+  geo_col(0.18f, 0.54f, 0.65f, (float)MAT_GLACIAL_ICE);
+  geo_v(ox, -h_bot * 1.08f, oz, 0.5f, 0.0f);
+  for (int ia = 0; ia < NA; ia++) {
+    uint32_t ia2 = (uint32_t)((ia + 1) % NA);
+    geo_add_tri(top_c, st + 3u * (uint32_t)NA + (uint32_t)ia, st + 3u * (uint32_t)NA + ia2);
+    geo_add_tri(bot_c, st + ia2, st + (uint32_t)ia);
+  }
+}
+
+/* Helper: Recursive flat reticulated Gorgonian Sea-Fan coral branch (delicate lacy fan silhouette!) */
+static void add_reef_seafan_branch(uint32_t base_v, float ox, float oy, float oz,
+                                   float dx, float dy, float dz, float len, float rad, int depth) {
+  const int NP = 5;
+  float pts[5 * 3], rads[5];
+  float cx = ox, cy = oy, cz = oz;
+  float curve = (mg_rnd() - 0.5f) * 0.24f;
+  for (int i = 0; i < NP; i++) {
+    float t = (float)i / (float)(NP - 1);
+    pts[3 * i] = cx; pts[3 * i + 1] = cy; pts[3 * i + 2] = cz;
+    rads[i] = rad * (1.0f - 0.42f * t) * (i == NP - 1 && depth == 0 ? 0.25f : 1.0f);
+    dx += curve * 0.15f; dy += 0.08f; dz += (mg_rnd() - 0.5f) * 0.06f;
+    float dl = sqrtf(dx * dx + dy * dy + dz * dz) + 1e-6f;
+    dx /= dl; dy /= dl; dz /= dl;
+    float step = len / (float)(NP - 1);
+    cx += dx * step; cy += dy * step; cz += dz * step;
+  }
+  add_tube_ex(base_v, pts, rads, NP, depth >= 2 ? 7 : 5, 0.96f, 0.22f, 0.42f, (float)MAT_CORAL_BRANCH, 0.06f, 0);
+  if (depth <= 0) return;
+  for (int side = -1; side <= 1; side += 2) {
+    int att = (side < 0) ? 2 : 3;
+    float spread = (0.44f + 0.26f * mg_rnd()) * (float)side;
+    float ndx = dx + spread, ndy = dy + 0.14f, ndz = dz + (mg_rnd() - 0.5f) * 0.12f;
+    float nl = sqrtf(ndx * ndx + ndy * ndy + ndz * ndz) + 1e-6f;
+    add_reef_seafan_branch(base_v, pts[3 * att], pts[3 * att + 1], pts[3 * att + 2],
+                           ndx / nl, ndy / nl, ndz / nl, len * (0.64f + 0.14f * mg_rnd()), rad * 0.68f, depth - 1);
+  }
+}
+/* === [END OWNER: aurora-optics-designer] === */
 
 /* L3 SDF #6: Sub-Ice Glacial Pressure-Ridge Cathedral Arch (Act 5 Cryosphere!) */
 static float sdf_ice_arch(float x, float y, float z, int variant) {
@@ -890,6 +1051,502 @@ static float sdf_ice_arch(float x, float y, float z, int variant) {
   return d;
 }
 
+/* === [OWNER: halocline-designer] === */
+/* L3 SDF #7: Carved Cenote Sinkhole Cathedral Vault with Organic Jagged Skylight Oculus & Crevice Slits (Act 4) */
+static float sdf_cenote_vault(float x, float y, float z, int variant) {
+  (void)variant;
+  float r = sqrtf(x * x + z * z);
+  float ang = atan2f(z, x);
+  /* Vaulted limestone dome arching smoothly from rim (r=34 -> y=10.5) up to ceiling crown (r=0 -> y=22.5) */
+  float dome_y = 22.8f - 0.0098f * r * r;
+  float crag = mg_ridge3(x * 0.085f, y * 0.11f, z * 0.085f, 3);
+  float fbm  = mg_fbm3(x * 0.14f, y * 0.16f, z * 0.14f, 3);
+  float thick = 2.6f + 1.15f * crag;
+  float d_dome = fabsf(y - dome_y) - thick;
+  /* Outer cavern skirt wall rising seamlessly into dome roof (strictly outside r > 27.5m) */
+  float d_wall = fmaxf(27.8f - r + fbm * 2.2f, y - 24.5f);
+  float d = mg_smin(d_dome, d_wall, 2.8f);
+  /* Hanging karst dripstone ridges along underside of dome */
+  float under = mg_smooth(dome_y + 0.5f, dome_y - 2.8f, y);
+  float drip = powf(0.5f + 0.5f * sinf(ang * 19.0f + r * 0.45f), 2.2f) * (0.6f + 0.8f * crag);
+  d -= under * drip * 1.45f;
+  d += fbm * 1.15f + (crag - 0.5f) * 1.25f;
+
+  /* Dramatic irregular jagged central skylight oculus (r ~ 8.8..12.6m) letting cathedral shafts pour down! */
+  float oc_r = 9.4f + 2.1f * sinf(ang * 3.0f + 0.55f) + 1.35f * cosf(ang * 5.0f - 0.85f) + 0.80f * sinf(ang * 7.0f + 1.1f);
+  float d_oculus = oc_r - r;
+  d = mg_smax(d, d_oculus, 1.35f);
+
+  /* 3 dramatic radial crevice light-slits radiating outward from the oculus to carve diagonal shaft blades! */
+  static const float slit_a[3] = { 0.48f, 2.58f, 4.68f };
+  for (int k = 0; k < 3; k++) {
+    float ca = cosf(slit_a[k]), sa = sinf(slit_a[k]);
+    float along = x * ca + z * sa;
+    float perp  = fabsf(-x * sa + z * ca);
+    float slit_w = 1.65f * mg_smooth(23.5f, 10.0f, along) * mg_smooth(5.0f, 9.5f, along);
+    if (slit_w > 0.05f) {
+      float d_slit = slit_w - perp;
+      d = mg_smax(d, d_slit, 0.85f);
+    }
+  }
+  /* Guarantee strictly above y = 9.4m everywhere (Act 4 camera max y is 3.4m -> >= 6m clearance!) */
+  d = mg_smax(d, 9.4f - y, 0.75f);
+  d = mg_smax(d, r - 41.5f, 1.2f);
+  return d;
+}
+static void col_cenote_vault(float x, float y, float z, float nx, float ny, float nz, float ao, int v,
+                             float *r, float *g, float *b, float *u, float *vv) {
+  (void)nx; (void)nz; (void)v;
+  float lip = mg_smooth(-0.2f, -0.85f, ny);
+  float c = 0.24f + 0.42f * ao;
+  *r = c * (0.85f + 0.15f * lip);
+  *g = c * (0.98f + 0.10f * lip);
+  *b = c * 1.10f;
+  *u = x * 0.12f; *vv = z * 0.12f;
+}
+
+/* L3 SDF #8: Sunken Calcified Travertine Skeletal Arch-Ribs beneath the Emerald Brine Mirror (Act 4) */
+static float sdf_brine_ribs(float x, float y, float z, int variant) {
+  (void)variant;
+  float d = 1e6f;
+  /* 3 fused sweeping calcified cathedral mineral ribs arching from y=0 up to y=6.0m */
+  for (int k = -1; k <= 1; k++) {
+    float zoff = (float)k * 1.65f;
+    float span = 6.8f - fabsf((float)k) * 0.9f;
+    float peak = 5.8f - fabsf((float)k) * 0.7f;
+    float ang = atan2f(fmaxf(y + 0.4f, 0.0f), -x);
+    float t = mg_clamp(ang / MG_PI, 0.0f, 1.0f);
+    float ax = -span * cosf(ang);
+    float ay = -0.4f + peak * sinf(ang) + 0.22f * sinf(t * 9.0f + (float)k);
+    float az = zoff + 0.45f * sinf(ang * 2.0f + (float)k);
+    float rad = 0.56f + 0.55f * powf(fabsf(t - 0.5f) * 2.0f, 1.8f);
+    float dx = x - ax, dy = y - ay, dz = z - az;
+    float dr = sqrtf(dx * dx + dy * dy * 1.1f + dz * dz * 1.2f) - rad;
+    d = mg_smin(d, dr, 0.65f);
+  }
+  /* Longitudinal spine ridge linking the 3 ribs along the upper crest */
+  float spine = mg_sd_seg(x, y, z, 0.0f, 5.1f, -2.0f, 0.0f, 5.1f, 2.0f, 0.42f, 0.42f);
+  d = mg_smin(d, spine, 0.55f);
+  /* Organic karst sinter crust ridges & scalloped erosion pockets */
+  d += (mg_ridge3(x * 0.48f, y * 0.48f, z * 0.48f, 3) - 0.45f) * 0.32f
+     + mg_fbm3(x * 0.35f, y * 0.35f, z * 0.35f, 3) * 0.28f;
+  d = mg_smax(d, -y - 0.2f, 0.35f);
+  return d;
+}
+static void col_brine_ribs(float x, float y, float z, float nx, float ny, float nz, float ao, int v,
+                           float *r, float *g, float *b, float *u, float *vv) {
+  (void)nx; (void)ny; (void)nz; (void)v;
+  float h = mg_clamp(y / 6.0f, 0.0f, 1.0f);
+  *r = (0.30f + 0.32f * h) * ao;
+  *g = (0.48f + 0.32f * h) * ao;
+  *b = (0.46f + 0.28f * h) * ao;
+  *u = x * 0.25f; *vv = (y + z) * 0.25f;
+}
+
+/* L3 SDF #9: Fractured Hexagonal Columnar Basalt Abyssal Rift Arch (Act 2) */
+static float sdf_abyss_arch(float x, float y, float z, int variant) {
+  (void)variant;
+  /* Sweeping volcanic obsidian-basalt cathedral bridge: legs at x=+-22 (y=-19), crown at y=+13.2! */
+  float ang = atan2f(fmaxf(y + 18.0f, 0.0f), -x);
+  float t = mg_clamp(ang / MG_PI, 0.0f, 1.0f);
+  float ax = -22.5f * cosf(ang) + 0.5f * sinf(t * 7.0f);
+  float ay = -18.0f + 31.2f * sinf(ang);
+  float az = 1.9f * sinf(ang * 2.0f);
+  float rad = 2.4f + 4.2f * powf(fabsf(t - 0.5f) * 2.0f, 1.85f);
+  float dx = x - ax, dy = y - ay, dz = z - az;
+  float d = sqrtf(dx * dx + dy * dy * 1.15f + dz * dz * 0.82f) - rad;
+  /* Fused stepped hexagonal organ-pipe basalt buttresses flanking both legs */
+  float dL = fmaxf(fabsf(x + 21.5f) - 5.2f, fabsf(z - 1.0f) - 5.8f);
+  dL = fmaxf(dL, y - 5.0f);
+  float dR = fmaxf(fabsf(x - 21.5f) - 5.2f, fabsf(z + 1.0f) - 5.8f);
+  dR = fmaxf(dR, y - 6.0f);
+  d = mg_smin(d, mg_smin(dL, dR, 2.5f), 2.5f);
+  /* Sharp stepped columnar fracture flutes & horizontal cleavage ledges */
+  float flute = fabsf(sinf(x * 0.85f + z * 0.45f)) * 0.65f + fabsf(sinf(x * 0.45f - z * 0.85f)) * 0.55f;
+  float stepY = (floorf(y * 0.42f) * 0.45f - y * 0.18f) * 0.25f;
+  float crag = (mg_ridge3(x * 0.22f, y * 0.16f, z * 0.22f, 3) - 0.52f) * 1.45f;
+  d += crag + (flute - 0.55f) * 0.72f + stepY;
+  /* GUARANTEED wide open central dive nave: ellipse rx=11.8m, ry=9.5m centered at (0, -1.0) */
+  float tun = sqrtf((x * x) / (11.8f * 11.8f) + ((y + 1.0f) * (y + 1.0f)) / (9.5f * 9.5f)) - 1.0f;
+  d = mg_smax(d, -tun * 6.0f, 1.1f);
+  return d;
+}
+static void col_abyss_arch(float x, float y, float z, float nx, float ny, float nz, float ao, int v,
+                           float *r, float *g, float *b, float *u, float *vv) {
+  (void)nx; (void)ny; (void)nz; (void)v;
+  float c = 0.07f + 0.12f * ao;
+  *r = c * 0.90f; *g = c * 1.15f; *b = c * 1.48f;
+  *u = x * 0.10f; *vv = (y + z) * 0.10f;
+}
+
+/* Razor-Sharp Flat-Faceted Hexagonal Crystal Prism (unshared vertices -> crisp specular facets!) */
+static void add_hex_prism(uint32_t base_v, float ox, float oy, float oz,
+                          float dx, float dy, float dz, float len, float r_base, float r_top,
+                          float tip_h, float r, float g, float b, float mat, int closed_flat_top) {
+  float dl = sqrtf(dx * dx + dy * dy + dz * dz) + 1e-8f;
+  dx /= dl; dy /= dl; dz /= dl;
+  /* Right-handed orthonormal basis (u, v, d) with u x v = d */
+  float rx = fabsf(dy) < 0.9f ? 0.0f : 1.0f, ry = fabsf(dy) < 0.9f ? 1.0f : 0.0f, rz = 0.0f;
+  float ux = ry * dz - rz * dy, uy = rz * dx - rx * dz, uz = rx * dy - ry * dx;
+  float ul = sqrtf(ux * ux + uy * uy + uz * uz) + 1e-8f;
+  ux /= ul; uy /= ul; uz /= ul;
+  float vx = dy * uz - dz * uy, vy = dz * ux - dx * uz, vz = dx * uy - dy * ux;
+
+  float bpts[6][3], tpts[6][3];
+  for (int i = 0; i < 6; i++) {
+    float a = (float)i * (MG_TAU / 6.0f);
+    float ca = cosf(a), sa = sinf(a);
+    float nx = ux * ca + vx * sa, ny = uy * ca + vy * sa, nz = uz * ca + vz * sa;
+    bpts[i][0] = ox + nx * r_base;
+    bpts[i][1] = oy + ny * r_base;
+    bpts[i][2] = oz + nz * r_base;
+    tpts[i][0] = ox + dx * len + nx * r_top;
+    tpts[i][1] = oy + dy * len + ny * r_top;
+    tpts[i][2] = oz + dz * len + nz * r_top;
+  }
+  float tipx = ox + dx * (len + tip_h);
+  float tipy = oy + dy * (len + tip_h);
+  float tipz = oz + dz * (len + tip_h);
+
+  geo_col(r, g, b, mat);
+  for (int i = 0; i < 6; i++) {
+    int i2 = (i + 1) % 6;
+    /* Unshared side face quad (4 verts -> exact crisp facet normal!) */
+    uint32_t st = g_geo.nv - base_v;
+    geo_v(bpts[i][0],  bpts[i][1],  bpts[i][2],  0.0f, 0.0f);
+    geo_v(bpts[i2][0], bpts[i2][1], bpts[i2][2], 1.0f, 0.0f);
+    geo_v(tpts[i2][0], tpts[i2][1], tpts[i2][2], 1.0f, 0.85f);
+    geo_v(tpts[i][0],  tpts[i][1],  tpts[i][2],  0.0f, 0.85f);
+    geo_add_tri(st, st + 1u, st + 2u);
+    geo_add_tri(st, st + 2u, st + 3u);
+
+    /* Unshared pyramidal termination face (or flat hexagonal basalt top) */
+    uint32_t tst = g_geo.nv - base_v;
+    if (closed_flat_top) {
+      geo_v(ox + dx * len, oy + dy * len, oz + dz * len, 0.5f, 1.0f);
+      geo_v(tpts[i][0],  tpts[i][1],  tpts[i][2],  0.0f, 0.92f);
+      geo_v(tpts[i2][0], tpts[i2][1], tpts[i2][2], 1.0f, 0.92f);
+      geo_add_tri(tst, tst + 1u, tst + 2u);
+    } else {
+      geo_v(tpts[i][0],  tpts[i][1],  tpts[i][2],  0.0f, 0.85f);
+      geo_v(tpts[i2][0], tpts[i2][1], tpts[i2][2], 1.0f, 0.85f);
+      geo_v(tipx,        tipy,        tipz,        0.5f, 1.0f);
+      geo_add_tri(tst, tst + 1u, tst + 2u);
+    }
+  }
+}
+
+/* Sculpted Recursive 3D Bioluminescent Deep-Sea Gorgonian Sea-Fan Branch Lattice (Act 2) */
+static void add_abyss_seafan_branch(uint32_t base_v, float ox, float oy, float oz,
+                                    float dx, float dy, float dz, float len, float rad, int depth, float seed_c) {
+  const int NP = 6;
+  float pts[6 * 3], rads[6];
+  float cx = ox, cy = oy, cz = oz;
+  /* Gently curved fan plane with subtle 3D wave billow */
+  float bend = (mg_rnd() - 0.5f) * 0.35f;
+  for (int i = 0; i < NP; i++) {
+    float t = (float)i / (float)(NP - 1);
+    pts[3 * i] = cx; pts[3 * i + 1] = cy; pts[3 * i + 2] = cz;
+    rads[i] = rad * (1.0f - 0.58f * t) * (i == NP - 1 ? 0.35f : 1.0f);
+    dx += bend * 0.12f; dy += 0.14f; dz += (mg_rnd() - 0.5f) * 0.06f;
+    float dl = sqrtf(dx * dx + dy * dy + dz * dz) + 1e-6f;
+    dx /= dl; dy /= dl; dz /= dl;
+    float step = len / (float)(NP - 1);
+    cx += dx * step; cy += dy * step; cz += dz * step;
+  }
+  /* Encode sea-fan species flag in red vertex color > 0.75 (vs glass sponge r < 0.5) */
+  add_tube_ex(base_v, pts, rads, NP, depth >= 2 ? 7 : 5, 0.92f, 0.35f + 0.45f * seed_c, 0.65f, (float)MAT_GLASS_SPONGE, 0.06f, 0);
+  if (depth <= 0) return;
+  for (int side = -1; side <= 1; side += 2) {
+    int att = (side < 0) ? 2 : 3;
+    float spread = 0.46f + 0.30f * mg_rnd();
+    float ndx = dx + (float)side * spread;
+    float ndy = dy + 0.25f + 0.22f * mg_rnd();
+    float ndz = dz + (mg_rnd() - 0.5f) * 0.22f;
+    float nl = sqrtf(ndx * ndx + ndy * ndy + ndz * ndz) + 1e-6f;
+    add_abyss_seafan_branch(base_v, pts[3 * att], pts[3 * att + 1], pts[3 * att + 2],
+                            ndx / nl, ndy / nl, ndz / nl, len * (0.64f + 0.14f * mg_rnd()), rad * 0.66f, depth - 1, seed_c);
+  }
+}
+
+/* Sculpted 3D Deep-Sea Vampire Squid (Vampyroteuthis infernalis) — sleek streamlined mantle & flowing 8-arm gothic cloak! */
+static void add_vampire_squid(uint32_t base_v) {
+  /* 1. Sleek Elongated Hydrodynamic Gelatinous Mantle (apex at z = +1.42 -> slim collar at z = -0.10) */
+  {
+    const int NL = 24, NS = 24;
+    uint32_t st = g_geo.nv - base_v;
+    for (int i = 0; i < NL; i++) {
+      float u = (float)i / (float)(NL - 1);
+      float zz = 1.42f - u * 1.52f;
+      float bell = powf(sinf(powf(u, 0.62f) * MG_PI * 0.80f), 0.78f);
+      float rx = fmaxf(0.25f * bell + 0.03f * u, 0.012f);
+      float ry = fmaxf(0.22f * bell + 0.025f * u, 0.012f);
+      if (i == 0) { rx = 0.008f; ry = 0.008f; }
+      for (int s = 0; s < NS; s++) {
+        float ang = (float)s * MG_TAU / (float)NS;
+        geo_col(0.22f, 0.03f, 0.08f, (float)MAT_VSQUID);
+        geo_v(cosf(ang) * rx, sinf(ang) * ry, zz, u * 0.40f, 0.12f);
+      }
+    }
+    geo_add_lathe_tris(st, NL - 1, NS, 1);
+  }
+  /* 2. Paired Graceful Swept Ear-Like Hydrodynamic Paddle Fins flanking upper mantle (uv.y = -1.2) */
+  for (int side = -1; side <= 1; side += 2) {
+    for (int pass = 0; pass < 2; pass++) {
+      float sgn = (pass == 0) ? 1.0f : -1.0f;
+      uint32_t st = g_geo.nv - base_v;
+      const int FU = 10, FV = 8;
+      geo_col(0.28f, 0.04f, 0.11f, (float)MAT_VSQUID);
+      for (int iu = 0; iu <= FU; iu++) {
+        float fu = (float)iu / (float)FU;
+        float px = (float)side * (0.16f + 0.56f * fu);
+        float sweep = 0.88f - 0.42f * fu - 0.12f * fu * fu;
+        float chord = 0.24f * sinf(powf(fu, 0.55f) * MG_PI * 0.90f + 0.20f) * (iu == FU ? 0.20f : 1.0f);
+        float archY = 0.08f + 0.10f * sinf(fu * MG_PI) - 0.05f * fu;
+        for (int iv = 0; iv <= FV; iv++) {
+          float fv = (float)iv / (float)FV;
+          float th = 0.022f * (1.0f - 0.72f * fu) * sinf(fv * MG_PI);
+          geo_v(px, archY + sgn * th, sweep - fv * chord, fu, -1.2f);
+        }
+      }
+      geo_add_grid_tris(st, FV, FU, (side > 0) == (pass == 0) ? 1 : 0);
+    }
+  }
+  /* 3. Twin Glossy Deep-Sapphire Cephalopod Eyes (uv.y = -2.0 flags crystalline eye!) */
+  for (int side = -1; side <= 1; side += 2) {
+    uint32_t st = g_geo.nv - base_v;
+    const int NU = 14, NV = 10;
+    geo_col(0.10f, 0.34f, 0.78f, (float)MAT_VSQUID);
+    for (int iv = 0; iv <= NV; iv++) {
+      float th = (float)iv / (float)NV * MG_PI;
+      float sth = sinf(th), cth = cosf(th);
+      for (int iu = 0; iu < NU; iu++) {
+        float ph = (float)iu / (float)NU * MG_TAU;
+        geo_v((float)side * 0.20f + sth * cosf(ph) * 0.072f,
+              0.03f + cth * 0.072f,
+              0.06f + sth * sinf(ph) * 0.072f,
+              (float)iu / (float)NU, -2.0f);
+      }
+    }
+    geo_add_lathe_tris(st, NV, NU, 1);
+  }
+  /* 4. Sleek Flowing 8-Arm Scalloped Interbrachial Webbed Cloak tapering gracefully into slender sinuous tendrils! */
+  {
+    const int NU = 30, NA = 64;
+    for (int pass = 0; pass < 2; pass++) {
+      float offset = (pass == 0) ? 0.012f : -0.012f;
+      uint32_t st = g_geo.nv - base_v;
+      for (int iu = 0; iu <= NU; iu++) {
+        float u = (float)iu / (float)NU; /* 0 = neck collar (-0.08) -> 1 = long graceful trailing arm tips (-2.38) */
+        for (int ia = 0; ia < NA; ia++) {
+          float ang = (float)ia * MG_TAU / (float)NA;
+          float arm_w = powf(0.5f + 0.5f * cosf(ang * 8.0f), 6.0f); /* narrow sleek muscular arm spines */
+          /* Delicate organic scalloped membrane receding smoothly between long trailing whip arms */
+          float tip_ext = 1.0f - (1.0f - arm_w) * 0.34f * mg_smooth(0.28f, 1.0f, u);
+          float u_eff = u * tip_ext;
+          /* Streamlined narrow bell expanding gently to r=0.54 then tapering sleekly inward into trailing tendrils! */
+          float env = sinf(powf(u_eff, 0.72f) * MG_PI * 0.86f);
+          float flare = 0.21f + 0.34f * env - 0.14f * u_eff * u_eff;
+          float rib_thick = 0.028f * arm_w * (1.0f - 0.82f * u_eff) + 0.008f;
+          float r = fmaxf(flare + offset * (1.0f + 1.2f * arm_w) + (pass == 0 ? rib_thick : -rib_thick * 0.35f), 0.025f);
+          float zz = -0.08f - 2.30f * u_eff;
+          /* Subtle fluid swimming wave undulation along trailing tendrils */
+          float waveX = 0.06f * sinf(u_eff * 5.2f + ang) * u_eff * u_eff;
+          float waveY = -0.10f * u_eff * u_eff + 0.05f * cosf(u_eff * 4.5f) * u_eff;
+          geo_col(pass == 0 ? 0.24f : 0.08f, pass == 0 ? 0.03f : 0.015f, pass == 0 ? 0.09f : 0.05f, (float)MAT_VSQUID);
+          /* Store u_eff (NOT u!) in uv.x so photophore isolines never deform into chevron arrows! */
+          geo_v(cosf(ang) * r + waveX, sinf(ang) * r + waveY, zz, u_eff, arm_w);
+        }
+      }
+      geo_add_lathe_tris(st, NU, NA, pass == 0 ? 0 : 1);
+    }
+  }
+}
+/* === [/OWNER: halocline-designer] === */
+
+// === [OWNER: magma-cryo-designer] ===
+/* Crisp flat-faceted 6-sided hexagonal crystal prism with pyramidal termination (unshared edges -> razor normals!) */
+static void add_hex_crystal(uint32_t base_v, float ox, float oy, float oz,
+                            float dx, float dy, float dz, float len, float rx, float rz,
+                            float r, float g, float b, float mat) {
+  float dl = sqrtf(dx * dx + dy * dy + dz * dz) + 1e-6f;
+  dx /= dl; dy /= dl; dz /= dl;
+  float ux = fabsf(dy) < 0.9f ? -dz : 0.0f;
+  float uy = fabsf(dy) < 0.9f ? 0.0f : -dz;
+  float uz = fabsf(dy) < 0.9f ? dx : dy;
+  float ul = sqrtf(ux * ux + uy * uy + uz * uz) + 1e-6f;
+  ux /= ul; uy /= ul; uz /= ul;
+  float vx = dy * uz - dz * uy, vy = dz * ux - dx * uz, vz = dx * uy - dy * ux;
+
+  float sh_l = len * 0.72f;
+  float tx = ox + dx * len, ty = oy + dy * len, tz = oz + dz * len;
+  geo_col(r, g, b, mat);
+  for (int s = 0; s < 6; s++) {
+    float a0 = (float)s * (MG_TAU / 6.0f);
+    float a1 = (float)(s + 1) * (MG_TAU / 6.0f);
+    float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
+    float bx0 = ox + ux * (c0 * rx) + vx * (s0 * rz);
+    float by0 = oy + uy * (c0 * rx) + vy * (s0 * rz);
+    float bz0 = oz + uz * (c0 * rx) + vz * (s0 * rz);
+    float bx1 = ox + ux * (c1 * rx) + vx * (s1 * rz);
+    float by1 = oy + uy * (c1 * rx) + vy * (s1 * rz);
+    float bz1 = oz + uz * (c1 * rx) + vz * (s1 * rz);
+
+    float sx0 = ox + dx * sh_l + ux * (c0 * rx * 0.86f) + vx * (s0 * rz * 0.86f);
+    float sy0 = oy + dy * sh_l + uy * (c0 * rx * 0.86f) + vy * (s0 * rz * 0.86f);
+    float sz0 = oz + dz * sh_l + uz * (c0 * rx * 0.86f) + vz * (s0 * rz * 0.86f);
+    float sx1 = ox + dx * sh_l + ux * (c1 * rx * 0.86f) + vx * (s1 * rz * 0.86f);
+    float sy1 = oy + dy * sh_l + uy * (c1 * rx * 0.86f) + vy * (s1 * rz * 0.86f);
+    float sz1 = oz + dz * sh_l + uz * (c1 * rx * 0.86f) + vz * (s1 * rz * 0.86f);
+
+    /* Unshared side quad -> exact flat facet normal */
+    uint32_t q = g_geo.nv - base_v;
+    geo_v(bx0, by0, bz0, (float)s / 6.0f, 0.0f);
+    geo_v(bx1, by1, bz1, (float)(s + 1) / 6.0f, 0.0f);
+    geo_v(sx1, sy1, sz1, (float)(s + 1) / 6.0f, 0.72f);
+    geo_v(sx0, sy0, sz0, (float)s / 6.0f, 0.72f);
+    geo_add_tri(q, q + 1, q + 2);
+    geo_add_tri(q, q + 2, q + 3);
+
+    /* Unshared pyramidal termination triangle */
+    uint32_t p = g_geo.nv - base_v;
+    geo_v(sx0, sy0, sz0, (float)s / 6.0f, 0.72f);
+    geo_v(sx1, sy1, sz1, (float)(s + 1) / 6.0f, 0.72f);
+    geo_v(tx,  ty,  tz,  ((float)s + 0.5f) / 6.0f, 1.0f);
+    geo_add_tri(p, p + 1, p + 2);
+  }
+}
+
+/* Sculpted Giant Hydrothermal Tube Worm Colony (Riftia pachyptila): slender curved ivory tubes + delicate feathery scarlet plumes! */
+static void add_tubeworm_bouquet(uint32_t base_v, int variant) {
+  uint32_t saved_seed = mg_seed;
+  mg_seed = 0x70BE1100u + (uint32_t)variant * 9973u;
+  /* Crusted dark sulfide basal holdfast rock */
+  add_blob(base_v, 0.0f, -0.06f, 0.0f, 0.42f, 0.18f, 0.42f, 14, 7, 0.28f,
+           0.14f, 0.11f, 0.09f, (float)MAT_SULFIDE_CHIMNEY);
+
+  const int NW = 16;
+  for (int w = 0; w < NW; w++) {
+    float a = (float)w * 2.39996f + variant * 1.15f + (mg_rnd() - 0.5f) * 0.26f;
+    float wf = (float)w / (float)NW;
+    float r0 = 0.04f + 0.28f * sqrtf(wf);
+    float splay = 0.18f + 0.52f * wf + 0.14f * mg_rnd();
+    float h = (0.68f + 0.92f * (1.0f - 0.50f * wf)) * (0.76f + 0.40f * mg_rnd());
+    float rad0 = 0.026f + 0.017f * mg_rnd();
+    float sx = cosf(a), sz = sinf(a);
+    float px = -sz, pz = sx;
+    float curl = (mg_rnd() - 0.5f) * 0.44f;
+
+    /* 1. Slender annulated ivory chitinous stalk (uv.y = 0.0..0.68 -> weathered ivory tube) */
+    const int NS = 13, NA = 10;
+    uint32_t st = g_geo.nv - base_v;
+    float tipX = 0, tipY = 0, tipZ = 0, prevX = 0, prevY = 0, prevZ = 0;
+    for (int i = 0; i <= NS; i++) {
+      float f = (float)i / (float)NS;
+      float cx = sx * (r0 + splay * h * (0.46f * f + 0.26f * sinf(f * MG_PI * 0.85f))) + px * (curl * sinf(f * MG_PI) * h * 0.35f);
+      float cy = -0.08f + h * f - 0.12f * splay * f * f * h;
+      float cz = sz * (r0 + splay * h * (0.46f * f + 0.26f * sinf(f * MG_PI * 0.85f))) + pz * (curl * sinf(f * MG_PI) * h * 0.35f);
+      if (i == NS - 1) { prevX = cx; prevY = cy; prevZ = cz; }
+      if (i == NS)     { tipX  = cx; tipY  = cy; tipZ  = cz; }
+      float f0 = fmaxf(f - 0.03f, 0.0f), f1 = fminf(f + 0.03f, 1.0f);
+      float x0 = sx * (r0 + splay * h * (0.46f * f0 + 0.26f * sinf(f0 * MG_PI * 0.85f))) + px * (curl * sinf(f0 * MG_PI) * h * 0.35f);
+      float y0 = -0.08f + h * f0 - 0.12f * splay * f0 * f0 * h;
+      float z0 = sz * (r0 + splay * h * (0.46f * f0 + 0.26f * sinf(f0 * MG_PI * 0.85f))) + pz * (curl * sinf(f0 * MG_PI) * h * 0.35f);
+      float x1 = sx * (r0 + splay * h * (0.46f * f1 + 0.26f * sinf(f1 * MG_PI * 0.85f))) + px * (curl * sinf(f1 * MG_PI) * h * 0.35f);
+      float y1 = -0.08f + h * f1 - 0.12f * splay * f1 * f1 * h;
+      float z1 = sz * (r0 + splay * h * (0.46f * f1 + 0.26f * sinf(f1 * MG_PI * 0.85f))) + pz * (curl * sinf(f1 * MG_PI) * h * 0.35f);
+      float nx = x1 - x0, ny = y1 - y0, nz = z1 - z0;
+      float nl = sqrtf(nx * nx + ny * ny + nz * nz) + 1e-6f;
+      nx /= nl; ny /= nl; nz /= nl;
+      float ux = fabsf(ny) < 0.9f ? -nz : 0.0f, uy = fabsf(ny) < 0.9f ? 0.0f : -nz, uz = fabsf(ny) < 0.9f ? nx : ny;
+      float ul = sqrtf(ux * ux + uy * uy + uz * uz) + 1e-6f;
+      ux /= ul; uy /= ul; uz /= ul;
+      float vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux;
+
+      float collar = 1.0f + 0.22f * mg_smooth(0.88f, 1.0f, f);
+      float rings = 1.0f + 0.06f * sinf(f * 34.0f + w);
+      float rad = rad0 * (0.56f + 0.44f * f) * rings * collar;
+      geo_col(0.68f, 0.64f, 0.56f, (float)MAT_TUBEWORM);
+      for (int ia = 0; ia < NA; ia++) {
+        float ang = (float)ia * MG_TAU / (float)NA;
+        float ca = cosf(ang), sa = sinf(ang);
+        geo_v(cx + (ux * ca + vx * sa) * rad, cy + (uy * ca + vy * sa) * rad, cz + (uz * ca + vz * sa) * rad,
+              (float)ia / (float)NA, f * 0.68f);
+      }
+    }
+    geo_add_lathe_tris(st, NS, NA, 0);
+
+    /* 2. Slender Deeply-Serrated Feathery Crimson Branchial Gill Plume (uv.y = 0.72..1.0 -> velvety crimson filaments!) */
+    float tdx = tipX - prevX, tdy = tipY - prevY, tdz = tipZ - prevZ;
+    float tdl = sqrtf(tdx * tdx + tdy * tdy + tdz * tdz) + 1e-6f;
+    tdx /= tdl; tdy /= tdl; tdz /= tdl;
+    float pux = fabsf(tdy) < 0.9f ? -tdz : 0.0f, puy = fabsf(tdy) < 0.9f ? 0.0f : -tdz, puz = fabsf(tdy) < 0.9f ? tdx : tdy;
+    float pul = sqrtf(pux * pux + puy * puy + puz * puz) + 1e-6f;
+    pux /= pul; puy /= pul; puz /= pul;
+    float pvx = tdy * puz - tdz * puy, pvy = tdz * pux - tdx * puz, pvz = tdx * puy - tdy * pux;
+
+    const int NP = 12, NPA = 16;
+    float plen = 0.20f + 0.14f * mg_rnd() + rad0 * 1.9f;
+    uint32_t pst = g_geo.nv - base_v;
+    geo_col(0.86f, 0.06f, 0.04f, (float)MAT_TUBEWORM);
+    for (int ip = 0; ip <= NP; ip++) {
+      float pf = (float)ip / (float)NP;
+      float px0 = tipX + tdx * (pf * plen - 0.025f);
+      float py0 = tipY + tdy * (pf * plen - 0.025f);
+      float pz0 = tipZ + tdz * (pf * plen - 0.025f);
+      /* Graceful slender feathery brush plume (NOT chunky tulip bulb!) */
+      float prof = sinf(powf(pf, 0.62f) * MG_PI) * 1.10f + 0.16f * (1.0f - pf);
+      float lamella = 1.0f + 0.20f * sinf(pf * 38.0f + (float)w);
+      float brad = rad0 * 1.48f * prof * lamella;
+      if (ip == NP) brad = 0.003f;
+      for (int ia = 0; ia < NPA; ia++) {
+        float ang = (float)ia * MG_TAU / (float)NPA;
+        float ca = cosf(ang), sa = sinf(ang);
+        float gill = 1.0f + 0.34f * cosf(ang * 8.0f + pf * 5.0f) * (1.0f - 0.35f * pf);
+        float rr = brad * gill;
+        geo_v(px0 + (pux * ca + pvx * sa) * rr, py0 + (puy * ca + pvy * sa) * rr, pz0 + (puz * ca + pvz * sa) * rr,
+              (float)ia / (float)NPA, 0.72f + 0.28f * pf);
+      }
+    }
+    geo_add_lathe_tris(pst, NP, NPA, 0);
+  }
+  mg_seed = saved_seed;
+}
+
+/* Sculpted 5-Armed Antarctic Sea Star (Odontaster validus) with domed disc, curved arms & dorsal ossicle ridge */
+static void add_polar_seastar(uint32_t base_v, float ox, float oy, float oz, float rot, float sc) {
+  add_blob(base_v, ox, oy + 0.05f * sc, oz, 0.26f * sc, 0.11f * sc, 0.26f * sc, 12, 6, 0.14f,
+           0.92f, 0.14f, 0.08f, (float)MAT_POLAR_BENTHIC);
+  for (int arm = 0; arm < 5; arm++) {
+    float a = rot + (float)arm * (MG_TAU / 5.0f) + 0.08f * sinf((float)arm * 3.1f + rot);
+    float dx = cosf(a), dz = sinf(a), px = -dz, pz = dx;
+    float alen = (0.76f + 0.09f * sinf((float)arm * 2.3f + rot * 2.0f)) * sc;
+    float curve = 0.14f * sinf((float)arm * 1.9f + rot * 1.7f) * sc;
+    const int NL = 9, NA = 10;
+    uint32_t st = g_geo.nv - base_v;
+    geo_col(0.94f, 0.16f, 0.08f, (float)MAT_POLAR_BENTHIC);
+    for (int il = 0; il <= NL; il++) {
+      float f = (float)il / (float)NL;
+      float cx = ox + dx * (0.14f * sc + f * alen) + px * (curve * f * f);
+      float cy = oy + (0.07f * (1.0f - f) + 0.06f * powf(f, 2.6f)) * sc; /* slight graceful upturned tip */
+      float cz = oz + dz * (0.14f * sc + f * alen) + pz * (curve * f * f);
+      float rx = (0.155f * powf(1.0f - f * 0.90f, 0.85f) + 0.010f) * sc;
+      float ry = (0.105f * powf(1.0f - f * 0.88f, 0.88f) + 0.008f) * sc;
+      if (il == NL) { rx = 0.005f * sc; ry = 0.005f * sc; }
+      for (int ia = 0; ia < NA; ia++) {
+        float ang = (float)ia * MG_TAU / (float)NA;
+        float ca = cosf(ang), sa = sinf(ang);
+        float flatBot = (sa < 0.0f) ? 0.36f : 1.0f;
+        /* Raised dorsal carinal ridge + knobby polar ossicle tubercles along arm! */
+        float ridge = (sa > 0.2f) ? (0.24f * powf(sa, 3.0f) * (0.75f + 0.35f * sinf(f * 26.0f + (float)arm))) : 0.0f;
+        geo_v(cx + px * (ca * rx), cy + sa * ry * flatBot + ridge * ry, cz + pz * (ca * rx), f, (float)ia / (float)NA);
+      }
+    }
+    geo_add_lathe_tris(st, NL, NA, 0);
+  }
+}
+// === [/OWNER: magma-cryo-designer] ===
+
 static void generate_all_geometry(void) {
   memset(&g_geo, 0, sizeof g_geo);
   memset(g_vent_mouths, 0, sizeof g_vent_mouths);
@@ -898,6 +1555,9 @@ static void generate_all_geometry(void) {
   float chimney_mouths[3][3][4];
   /* Retained exact hydraulically-eroded heightfields so ZERO plants/corals/chimneys/brinicles ever float! */
   float *reef_H = 0, *abyss_H = 0, *magma_H = 0, *ice_fl_H = 0;
+  /* === [OWNER: halocline-designer] === */
+  float *brine_H = 0;
+  /* === [/OWNER: halocline-designer] === */
 
   /* ==== 1. MESH_REEF_TERRAIN (400x400 + 450K-Droplet L3 Hydraulic Erosion!) ==== */
   {
@@ -1064,24 +1724,32 @@ static void generate_all_geometry(void) {
       add_blob(bv, ox + dx * 0.11f, oy + 0.05f, oz + dz * 0.11f, 0.060f, 0.082f, 0.060f, 10, 7, 0.04f,
                0.28f, 0.30f, 0.06f, (float)MAT_KELP_STALK);
       uint32_t st = g_geo.nv - bv;
-      const int NB = 24, NW = 4; /* Smooth flowing ribbons — natural ocean-current S-drape, zero spiky zig-zag! */
+      /* === [OWNER: aurora-optics-designer] === */
+      const int NB = 24, NW = 4; /* Graceful organic lanceolate fronds + overarching sunlit surface canopy! */
+      float canopy = mg_smooth(0.76f, 0.96f, tb);
+      float c_blen = blen * (1.0f + 0.65f * canopy);
+      float c_bwid = bwid * (1.0f + 0.25f * canopy);
       for (int j = 0; j <= NB; j++) {
         float u = (float)j / (float)NB;
-        float w = fmaxf(powf(sinf(powf(u, 0.56f) * MG_PI), 0.92f) * bwid, 0.008f);
-        float cy = oy + 0.05f + blen * (0.24f * sinf(u * 2.4f) - 0.42f * u * u);
-        float sway = 0.24f * sinf(u * 4.2f + b * 0.7f) * u;
-        float cx = ox + dx * (0.12f + u * blen) + px * sway;
-        float cz = oz + dz * (0.12f + u * blen) + pz * sway;
-        float cr = 0.24f + 0.14f * tb, cg = 0.29f + 0.14f * tb, cb = 0.045f;
+        /* Organic lanceolate taper with delicate wavy serrated Macrocystis blade margins! */
+        float serrate = 1.0f + 0.085f * sinf(u * 26.0f + b * 1.9f) * sinf(u * MG_PI);
+        float w = fmaxf(powf(fmaxf(sinf(powf(u, 0.50f) * MG_PI), 0.0f), 0.85f) * c_bwid * serrate, 0.008f);
+        /* Lower fronds drape gracefully; upper canopy fronds sweep outward like an arching golden cathedral roof! */
+        float cy = oy + 0.05f + c_blen * ((0.28f * (1.0f - 0.55f * canopy)) * sinf(u * 2.5f) - (0.38f * (1.0f - 0.68f * canopy)) * u * u);
+        float sway = (0.28f + 0.14f * canopy) * sinf(u * 3.8f + b * 0.7f) * u;
+        float cx = ox + dx * (0.12f + u * c_blen) + px * sway;
+        float cz = oz + dz * (0.12f + u * c_blen) + pz * sway;
+        float cr = 0.26f + 0.16f * tb, cg = 0.28f + 0.13f * tb, cb = 0.040f;
         for (int iw = 0; iw <= NW; iw++) {
           float s = (float)iw / (float)NW * 2.0f - 1.0f;
           float edge = s * s;
-          float ruff = (0.045f * sinf(u * 18.0f + b * 1.3f + s * 1.4f) + 0.015f * cosf(u * 32.0f - b)) * edge * sinf(u * MG_PI);
-          float arch = 0.028f * (1.0f - edge) * w;
-          geo_col(cr * (0.90f + 0.15f * edge), cg * (0.92f + 0.12f * edge), cb, (float)MAT_KELP_BLADE);
+          float ruff = (0.052f * sinf(u * 20.0f + b * 1.3f + s * 1.5f) + 0.018f * cosf(u * 36.0f - b)) * edge * sinf(u * MG_PI);
+          float arch = 0.032f * (1.0f - edge) * w;
+          geo_col(cr * (0.88f + 0.18f * edge), cg * (0.90f + 0.14f * edge), cb, (float)MAT_KELP_BLADE);
           geo_v(cx + px * (s * w), cy + arch + ruff, cz + pz * (s * w), u, (float)iw / (float)NW);
         }
       }
+      /* === [END OWNER: aurora-optics-designer] === */
       geo_add_grid_tris(st, NW, NB, 1);
     }
     geo_end_mesh(id, 1);
@@ -1127,30 +1795,37 @@ static void generate_all_geometry(void) {
     geo_end_mesh(MESH_ABYSS_CANYON, 1);
   }
   {
-    /* Sculpted Deep-Sea Venus' Flower Basket (Euplectella) — curved fluted helical lattice trumpet vases! */
+    /* === [OWNER: halocline-designer] === */
+    /* Sculpted Deep-Sea Venus' Flower Basket (Euplectella) — rooted holdfast + 4 tall curved fluted lacy lattice spires! */
     geo_begin_mesh(MESH_GLASS_SPONGE);
     uint32_t bv = g_geo.ranges[MESH_GLASS_SPONGE].v_off;
-    geo_col(0.32f, 0.78f, 0.98f, (float)MAT_GLASS_SPONGE);
-    for (int s = 0; s < 3; s++) {
-      float phi = s * 2.094f;
-      const int NY = 36, NA = 24;
+    /* Grounded basal rock/silica holdfast mound anchored -0.65m deep so ZERO sponges ever float! */
+    add_blob(bv, 0.0f, -0.30f, 0.0f, 0.52f, 0.42f, 0.52f, 14, 10, 0.28f, 0.14f, 0.24f, 0.34f, (float)MAT_ABYSS_BASALT);
+    geo_col(0.28f, 0.76f, 0.98f, (float)MAT_GLASS_SPONGE);
+    for (int s = 0; s < 4; s++) {
+      float phi = (float)s * (MG_TAU / 4.0f) + 0.35f;
+      const int NY = 40, NA = 24;
       uint32_t st = g_geo.nv - bv;
-      float H = 1.65f + 0.42f * (s == 0);
+      float H = (s == 0) ? 2.65f : ((s == 1) ? 2.15f : (1.55f + 0.30f * (float)(s & 1)));
+      float lean = (s == 0) ? 0.38f : 0.72f;
       for (int iy = 0; iy <= NY; iy++) {
         float t = (float)iy / (float)NY;
-        float bx = cosf(phi) * (0.14f + 0.55f * t * t), bz = sinf(phi) * (0.14f + 0.55f * t * t);
-        float by = t * H;
-        float rad = (0.09f + 0.26f * powf(t, 0.72f) + 0.14f * powf(t, 5.0f)) * (iy == NY ? 0.65f : 1.0f);
+        float bx = cosf(phi) * (0.08f + lean * t * t), bz = sinf(phi) * (0.08f + lean * t * t);
+        float by = -0.25f + t * (H + 0.25f);
+        /* Graceful curved silica-glass flute with ruffled sieve-plate crown */
+        float rad = (0.08f + 0.22f * powf(t, 0.62f) + 0.12f * powf(t, 4.0f)) * (iy == NY ? 0.48f : 1.0f);
         for (int ia = 0; ia < NA; ia++) {
           float ang = (float)ia * MG_TAU / (float)NA;
-          float spiral = 0.16f * sinf(ang * 8.0f + t * 18.0f) + 0.16f * sinf(ang * 8.0f - t * 18.0f);
-          float r = rad * (1.0f + spiral * mg_smooth(0.1f, 0.4f, t));
+          float spiral = 0.22f * sinf(ang * 10.0f + t * 24.0f) + 0.22f * sinf(ang * 10.0f - t * 24.0f);
+          float collar = 0.14f * powf(0.5f + 0.5f * sinf(t * 28.0f), 3.0f) * mg_smooth(0.15f, 0.45f, t);
+          float r = rad * (1.0f + (spiral + collar) * mg_smooth(0.08f, 0.32f, t));
           geo_v(bx + cosf(ang) * r, by, bz + sinf(ang) * r, ang, t);
         }
       }
       geo_add_lathe_tris(st, NY, NA, 0);
     }
     geo_end_mesh(MESH_GLASS_SPONGE, 1);
+    /* === [/OWNER: halocline-designer] === */
   }
 
   /* ==== 12-15. MAGMA VALLEY (360x360 + 420K-Droplet L3 Lava-Channel Erosion!) & CHIMNEYS ==== */
@@ -1198,11 +1873,13 @@ static void generate_all_geometry(void) {
     geo_end_mesh(id, 1);
   }
 
-  /* ==== 16-18. ACT V BRINE CRATER (280x280 + 260K-Droplet L3 Sinter Erosion!), CENOTE ARCH & L3-SDF HOODOOS ==== */
+  /* ==== 16-18. ACT V BRINE CRATER (340x340 + 360K-Droplet L3 Sinter Erosion!), CENOTE ARCH & L3-SDF HOODOOS ==== */
   {
+    /* === [OWNER: halocline-designer] === */
     geo_begin_mesh(MESH_BRINE_BASIN);
-    const int N = 280, G = N + 1;
-    float *H = (float *)malloc((size_t)G * (size_t)G * sizeof(float));
+    const int N = 340, G = N + 1;
+    brine_H = (float *)malloc((size_t)G * (size_t)G * sizeof(float));
+    float *H = brine_H;
     float *F = (float *)malloc((size_t)G * (size_t)G * sizeof(float));
     #pragma omp parallel for schedule(static)
     for (int iz = 0; iz <= N; iz++) {
@@ -1212,25 +1889,28 @@ static void generate_all_geometry(void) {
         H[iz * G + ix] = brine_height(x, z);
       }
     }
-    l3_erode_terrain(H, F, G, G, 260000, 0.58f, 0.65f, 0x44D6E8u);
+    l3_erode_terrain(H, F, G, G, 360000, 0.56f, 0.68f, 0x44D6E8u);
     geo_reserve_v((uint32_t)(G * G));
     for (int iz = 0; iz <= N; iz++) {
       float z = -55.0f + ((float)iz / (float)N) * 110.0f;
       for (int ix = 0; ix <= N; ix++) {
         float x = -55.0f + ((float)ix / (float)N) * 110.0f;
         float r = sqrtf(x * x + z * z);
-        float y = (r < 18.0f) ? fminf(H[iz * G + ix], -3.6f) : H[iz * G + ix];
-        float shore = expf(-fabsf(y) * 1.1f);
-        float fl = F[iz * G + ix] * 0.08f;
-        geo_col(mg_clamp(0.32f + 0.42f * shore + fl, 0.1f, 0.95f),
-                mg_clamp(0.38f + 0.40f * shore + fl, 0.1f, 0.95f),
-                mg_clamp(0.40f + 0.36f * shore + fl, 0.1f, 0.95f), (float)MAT_BRINE_CARBONATE);
+        float y = H[iz * G + ix];
+        /* Keep inner basin strictly submerged below y=-1.0m while preserving sculpted sunken rimstone shelves! */
+        if (r < 19.5f) { y = fminf(y, -1.05f - 2.6f * (1.0f - mg_smooth(12.0f, 19.5f, r))); H[iz * G + ix] = y; }
+        float shore = expf(-fabsf(y) * 1.15f);
+        float fl = F[iz * G + ix] * 0.10f;
+        geo_col(mg_clamp(0.30f + 0.44f * shore + fl, 0.08f, 0.95f),
+                mg_clamp(0.38f + 0.42f * shore + fl, 0.10f, 0.95f),
+                mg_clamp(0.42f + 0.34f * shore + fl, 0.10f, 0.95f), (float)MAT_BRINE_CARBONATE);
         geo_v(x, y, z, x * 0.15f, z * 0.15f);
       }
     }
-    free(H); free(F);
+    free(F);
     geo_add_grid_tris(0, N, N, 0);
     geo_end_mesh(MESH_BRINE_BASIN, 1);
+    /* === [/OWNER: halocline-designer] === */
   }
   {
     geo_begin_mesh(MESH_KARST_ARCH);
@@ -1299,12 +1979,14 @@ static void generate_all_geometry(void) {
     geo_end_mesh(id, 1);
   }
   {
-    /* Monumental L3-Resident 3D Volumetric Faceted Arctic Cathedral Iceberg #1 (with Gothic Sea-Ice Arch!) */
+    /* === [OWNER: aurora-optics-designer] === */
+    /* Monumental 176x140x176 L3-SDF Chiseled Faceted Arctic Cathedral Iceberg #1 (with Gothic Sea-Ice Arch!) */
     geo_begin_mesh(MESH_ICEBERG);
-    l3_sdf_extract(g_geo.ranges[MESH_ICEBERG].v_off, 152, 120, 152,
+    l3_sdf_extract(g_geo.ranges[MESH_ICEBERG].v_off, 176, 140, 176,
                    -29.0f, -12.0f, -29.0f, 29.0f, 30.0f, 29.0f,
                    sdf_iceberg, col_iceberg, 0, (float)MAT_GLACIAL_ICE, 1);
     geo_end_mesh(MESH_ICEBERG, 1);
+    /* === [END OWNER: aurora-optics-designer] === */
   }
 
   /* ==== 23-25. ANATOMICAL DYNAMIC PROTOTYPES (Sculpted Finned Reef Fish, Seamless-Tail Giant Manta Ray, Crystal) ==== */
@@ -1479,11 +2161,13 @@ static void generate_all_geometry(void) {
     geo_end_mesh(MESH_KARST_PILLAR2, 1);
   }
   {
+    /* === [OWNER: aurora-optics-designer] === */
     geo_begin_mesh(MESH_ICEBERG2);
-    l3_sdf_extract(g_geo.ranges[MESH_ICEBERG2].v_off, 152, 120, 152,
+    l3_sdf_extract(g_geo.ranges[MESH_ICEBERG2].v_off, 176, 140, 176,
                    -29.0f, -12.0f, -29.0f, 29.0f, 32.0f, 29.0f,
                    sdf_iceberg, col_iceberg, 1, (float)MAT_GLACIAL_ICE, 1);
     geo_end_mesh(MESH_ICEBERG2, 1);
+    /* === [END OWNER: aurora-optics-designer] === */
   }
   {
     geo_begin_mesh(MESH_ICE_FLOE);
@@ -1665,6 +2349,413 @@ static void generate_all_geometry(void) {
     geo_end_mesh(MESH_DYN_NARWHAL, 1);
   }
 
+  /* === [OWNER: halocline-designer] (meshes 32..39) === */
+  /* ==== 32. MESH_DYN_VSQUID: Sculpted 3D Deep-Sea Vampire Squid (Act 2 Hardware RT) ==== */
+  {
+    geo_begin_mesh(MESH_DYN_VSQUID);
+    add_vampire_squid(g_geo.ranges[MESH_DYN_VSQUID].v_off);
+    geo_end_mesh(MESH_DYN_VSQUID, 1);
+  }
+  /* ==== 33. MESH_BRINE_CRYSTALS: Naica-Style Faceted Selenite Hexagonal Crystal Cathedral (Act 4) ==== */
+  {
+    geo_begin_mesh(MESH_BRINE_CRYSTALS);
+    uint32_t bv = g_geo.ranges[MESH_BRINE_CRYSTALS].v_off;
+    /* Grounded travertine geode mound base rooted -0.8m deep so clusters seat cleanly on slopes */
+    add_blob(bv, 0.0f, -0.35f, 0.0f, 1.35f, 0.72f, 1.35f, 18, 12, 0.30f, 0.24f, 0.42f, 0.40f, (float)MAT_BRINE_CARBONATE);
+    /* 9 dramatic crisscrossing flat-faceted hexagonal selenite crystal swords (max top y ~ 5.0m) */
+    static const float cr_spec[9][10] = {
+      /* ox,    oy,    oz,     dx,     dy,     dz,    len,   rb,    rt,   tip */
+      {  0.00f,-0.35f, 0.00f,  0.10f, 0.98f, 0.08f, 4.35f, 0.36f, 0.32f, 0.72f },
+      {  0.42f,-0.30f, 0.28f,  0.34f, 0.90f, 0.24f, 3.85f, 0.29f, 0.25f, 0.62f },
+      { -0.45f,-0.30f, 0.20f, -0.40f, 0.87f, 0.18f, 3.55f, 0.28f, 0.24f, 0.58f },
+      {  0.18f,-0.32f,-0.46f,  0.16f, 0.86f,-0.44f, 3.65f, 0.27f, 0.23f, 0.56f },
+      { -0.26f,-0.30f,-0.38f, -0.32f, 0.82f,-0.45f, 3.10f, 0.24f, 0.20f, 0.50f },
+      {  0.72f,-0.25f,-0.15f,  0.64f, 0.72f,-0.18f, 2.55f, 0.20f, 0.16f, 0.42f },
+      { -0.70f,-0.25f,-0.10f, -0.66f, 0.70f,-0.12f, 2.35f, 0.19f, 0.15f, 0.40f },
+      {  0.08f,-0.22f, 0.72f,  0.12f, 0.68f, 0.70f, 2.20f, 0.18f, 0.14f, 0.38f },
+      { -0.15f,-0.22f,-0.74f, -0.20f, 0.64f,-0.72f, 2.05f, 0.17f, 0.13f, 0.36f }
+    };
+    for (int k = 0; k < 9; k++) {
+      /* Rich mineral variety encoded in vertex color: aquamarine-emerald, ice-cyan, champagne-amber */
+      float cr = (k % 3 == 2) ? 0.92f : ((k % 3 == 1) ? 0.38f : 0.26f);
+      float cg = (k % 3 == 2) ? 0.84f : ((k % 3 == 1) ? 0.92f : 0.98f);
+      float cb = (k % 3 == 2) ? 0.52f : ((k % 3 == 1) ? 1.00f : 0.78f);
+      add_hex_prism(bv, cr_spec[k][0], cr_spec[k][1], cr_spec[k][2],
+                    cr_spec[k][3], cr_spec[k][4], cr_spec[k][5],
+                    cr_spec[k][6], cr_spec[k][7], cr_spec[k][8], cr_spec[k][9],
+                    cr, cg, cb, (float)MAT_BRINE_CRYSTAL, 0);
+    }
+    geo_end_mesh(MESH_BRINE_CRYSTALS, 1);
+  }
+  /* ==== 34. MESH_BRINE_RIBS: L3-SDF Sunken Calcified Travertine Skeletal Arch-Ribs (Act 4) ==== */
+  {
+    geo_begin_mesh(MESH_BRINE_RIBS);
+    l3_sdf_extract(g_geo.ranges[MESH_BRINE_RIBS].v_off, 104, 64, 56,
+                   -9.2f, -0.5f, -4.4f, 9.2f, 7.2f, 4.4f,
+                   sdf_brine_ribs, col_brine_ribs, 0, (float)MAT_BRINE_CARBONATE, 2);
+    geo_end_mesh(MESH_BRINE_RIBS, 1);
+  }
+  /* ==== 35. MESH_CENOTE_VAULT: L3-SDF Carved Cenote Sinkhole Dome w/ Jagged Skylight Oculus (Act 4) ==== */
+  {
+    geo_begin_mesh(MESH_CENOTE_VAULT);
+    l3_sdf_extract(g_geo.ranges[MESH_CENOTE_VAULT].v_off, 152, 76, 152,
+                   -43.0f, 8.6f, -43.0f, 43.0f, 28.5f, 43.0f,
+                   sdf_cenote_vault, col_cenote_vault, 0, (float)MAT_BRINE_CARBONATE, 1);
+    geo_end_mesh(MESH_CENOTE_VAULT, 1);
+  }
+  /* ==== 36. MESH_STALACTITE_CURTAIN: Fluted Limestone Dripstone Chandeliers (Act 4) ==== */
+  {
+    geo_begin_mesh(MESH_STALACTITE_CURTAIN);
+    uint32_t bv = g_geo.ranges[MESH_STALACTITE_CURTAIN].v_off;
+    static const float st_spec[6][4] = {
+      {  0.00f,  0.00f, 7.4f, 0.76f },
+      {  1.05f,  0.42f, 5.6f, 0.54f },
+      { -0.96f,  0.55f, 4.9f, 0.50f },
+      {  0.32f, -0.98f, 4.3f, 0.44f },
+      { -0.68f, -0.78f, 3.8f, 0.40f },
+      {  1.45f, -0.52f, 3.2f, 0.35f }
+    };
+    geo_col(0.36f, 0.44f, 0.48f, (float)MAT_BRINE_CARBONATE);
+    for (int k = 0; k < 6; k++) {
+      const int NY = 36, NA = 20;
+      uint32_t st = g_geo.nv - bv;
+      float ox = st_spec[k][0], oz = st_spec[k][1], H = st_spec[k][2], R0 = st_spec[k][3];
+      for (int iy = 0; iy <= NY; iy++) {
+        float t = (float)iy / (float)NY;
+        float flare = R0 * 0.90f * expf(-t * 5.2f);
+        float rad = (R0 * powf(1.0f - t, 1.15f) + flare) * (1.0f + 0.14f * sinf(t * 24.0f + (float)k));
+        if (iy == 0) rad = 0.03f;
+        else if (iy == NY) rad = 0.015f;
+        for (int ia = 0; ia < NA; ia++) {
+          float ang = (float)ia * MG_TAU / (float)NA;
+          float flute = 0.85f + 0.16f * cosf(ang * 7.0f + t * 2.2f + (float)k) + 0.08f * sinf(ang * 13.0f);
+          geo_v(ox + cosf(ang) * rad * flute, 2.2f - t * (H + 2.2f), oz + sinf(ang) * rad * flute, ang, t);
+        }
+      }
+      geo_add_lathe_tris(st, NY, NA, 1);
+    }
+    geo_end_mesh(MESH_STALACTITE_CURTAIN, 1);
+  }
+  /* ==== 37. MESH_ABYSS_ARCH: L3-SDF Fractured Hexagonal Basalt Abyssal Rift Arch (Act 2) ==== */
+  {
+    geo_begin_mesh(MESH_ABYSS_ARCH);
+    l3_sdf_extract(g_geo.ranges[MESH_ABYSS_ARCH].v_off, 136, 92, 60,
+                   -27.5f, -20.5f, -10.0f, 27.5f, 16.5f, 10.0f,
+                   sdf_abyss_arch, col_abyss_arch, 0, (float)MAT_ABYSS_BASALT, 1);
+    geo_end_mesh(MESH_ABYSS_ARCH, 1);
+  }
+  /* ==== 38. MESH_BASALT_PILLAR: Clustered 7-Column Giant's Causeway Obsidian Organ-Pipes (Act 2) ==== */
+  {
+    geo_begin_mesh(MESH_BASALT_PILLAR);
+    uint32_t bv = g_geo.ranges[MESH_BASALT_PILLAR].v_off;
+    static const float bp_spec[7][5] = {
+      /* ox,     oz,    H,    rad,  tilt */
+      {  0.00f,  0.00f, 19.5f, 1.38f,  0.02f },
+      {  2.15f,  0.55f, 15.8f, 1.22f,  0.05f },
+      { -2.05f,  0.80f, 16.6f, 1.26f, -0.04f },
+      {  0.95f, -2.00f, 13.4f, 1.15f,  0.03f },
+      { -1.25f, -1.85f, 11.8f, 1.12f, -0.05f },
+      {  1.10f,  2.10f, 10.6f, 1.08f,  0.06f },
+      { -0.45f,  2.25f,  8.8f, 1.04f, -0.03f }
+    };
+    for (int k = 0; k < 7; k++) {
+      float col = 0.08f + 0.022f * (float)(k % 3);
+      add_hex_prism(bv, bp_spec[k][0], -4.2f, bp_spec[k][1],
+                    bp_spec[k][4], 1.0f, -bp_spec[k][4] * 0.7f,
+                    bp_spec[k][2] + 4.2f, bp_spec[k][3], bp_spec[k][3] * 0.96f, 0.0f,
+                    col, col * 1.15f, col * 1.45f, (float)MAT_ABYSS_BASALT, 1);
+    }
+    geo_end_mesh(MESH_BASALT_PILLAR, 1);
+  }
+  /* ==== 39. MESH_SEA_FAN: Branching Bioluminescent Deep-Sea Gorgonian Sea-Fan & Sea-Pen (Act 2) ==== */
+  {
+    geo_begin_mesh(MESH_SEA_FAN);
+    uint32_t bv = g_geo.ranges[MESH_SEA_FAN].v_off;
+    add_blob(bv, 0.0f, -0.25f, 0.0f, 0.46f, 0.34f, 0.46f, 12, 8, 0.25f, 0.14f, 0.18f, 0.26f, (float)MAT_ABYSS_BASALT);
+    for (int f = 0; f < 3; f++) {
+      float ang = ((float)f - 1.0f) * 0.62f;
+      add_abyss_seafan_branch(bv, sinf(ang) * 0.12f, -0.10f, cosf(ang) * 0.08f,
+                              sinf(ang) * 0.35f, 0.92f, (f == 1 ? 0.18f : -0.14f),
+                              1.05f + 0.25f * (f == 1 ? 1.0f : 0.0f), 0.068f, 3, (float)f * 0.45f);
+    }
+    /* Twin slender abyssal Sea-Pen (Umbellula) stalks with glowing drooping flower plumes */
+    for (int s = 0; s < 2; s++) {
+      float side = (s == 0) ? -1.0f : 1.0f;
+      float pts[8 * 3], rads[8];
+      for (int i = 0; i < 8; i++) {
+        float t = (float)i / 7.0f;
+        pts[3 * i]     = side * (0.28f + 0.55f * t * t);
+        pts[3 * i + 1] = -0.15f + 2.25f * t - 0.35f * t * t * t;
+        pts[3 * i + 2] = (s == 0 ? 0.22f : -0.24f) + 0.28f * sinf(t * 2.5f);
+        rads[i] = 0.032f * (1.0f - 0.55f * t);
+      }
+      add_tube_ex(bv, pts, rads, 8, 6, 0.95f, 0.72f, 0.28f, (float)MAT_GLASS_SPONGE, 0.04f, 0);
+      add_blob(bv, pts[21], pts[22], pts[23], 0.22f, 0.28f, 0.22f, 10, 8, 0.38f, 0.98f, 0.76f, 0.30f, (float)MAT_GLASS_SPONGE);
+    }
+    geo_end_mesh(MESH_SEA_FAN, 1);
+  }
+  /* === [/OWNER: halocline-designer] === */
+
+  // === [OWNER: magma-cryo-designer] (meshes 40..47) ===
+  /* ==== 40-47. ACT 3 MAGMA & ACT 5 CRYOSPHERE HERO SCULPTURES (Lava-Falls, Giant Tube Worms, Crystals, Polar Benthos & Air Bubbles!) ==== */
+  {
+    /* MESH_LAVAFALL: 5 Terrain-Conformed Basalt-Chute Molten Lava Cascades welded directly onto exact magma_H!
+     * Every vertex samples exact hydraulically-eroded magma_H -> 100% ZERO floating ribbons or chimney clipping! */
+    geo_begin_mesh(MESH_LAVAFALL);
+    uint32_t bv = g_geo.ranges[MESH_LAVAFALL].v_off;
+    /* Placed cleanly BETWEEN hero chimneys (vents at L:12,28,44,60 / R:20,36,52,68) so chutes hug open basalt walls! */
+    static const float chutes[5][3] = {
+      {  1.0f, 14.2f, 1.05f },
+      { -1.0f, 21.5f, 1.15f },
+      {  1.0f, 28.8f, 1.10f },
+      { -1.0f, 36.8f, 1.18f },
+      {  1.0f, 44.5f, 1.08f }
+    };
+    const int NU = 24, NV = 48;
+    geo_col(0.95f, 0.35f, 0.05f, (float)MAT_MAGMA_CRUST);
+    for (int c = 0; c < 5; c++) {
+      float side = chutes[c][0], fz = chutes[c][1], wsc = chutes[c][2];
+      uint32_t st = g_geo.nv - bv;
+      for (int iv = 0; iv <= NV; iv++) {
+        float v = (float)iv / (float)NV; /* 0 = high wall rock fissure -> 1 = glowing rift river confluence */
+        float d_dist = 15.8f - v * 12.6f; /* hugs exact canyon slope from d=15.8m smoothly down into rift d=3.2m */
+        float wz_c = fz + 1.35f * sinf(v * 5.2f + (float)c * 1.9f);
+        float cx_c = 4.2f * sinf(wz_c * 0.068f);
+        float wx_c = cx_c + side * d_dist;
+        float halfW = (1.05f + 0.28f * sinf(v * 8.5f + (float)c) + 0.95f * mg_smooth(0.65f, 1.0f, v)) * wsc;
+        for (int iu = 0; iu <= NU; iu++) {
+          float u = (float)iu / (float)NU;
+          float s = u * 2.0f - 1.0f;
+          float wz = wz_c + s * halfW;
+          float wx = wx_c;
+          float ty = sample_grid_H(magma_H, 360, 360, -65.0f, 65.0f, -45.0f, 95.0f, wx, wz);
+          /* Flush organic molten lava stream hugging exact basalt slope (+0.07m core -> tucked -0.45m into rock banks, ZERO proud trough wall!) */
+          float inBody = 1.0f - mg_smooth(0.54f, 0.86f, fabsf(s));
+          float inLen  = mg_smooth(0.0f, 0.10f, v) * (1.0f - mg_smooth(0.88f, 1.0f, v));
+          float stream = (1.0f - s * s) * (0.09f + 0.05f * mg_fbm(wx * 0.6f, wz * 0.6f, 2)) * inLen;
+          float skirt = -0.48f * (1.0f - inBody * inLen);
+          geo_v(wx, ty + stream + skirt, wz, u, v);
+        }
+      }
+      geo_add_grid_tris(st, NU, NV, side > 0.0f ? 1 : 0);
+    }
+    geo_end_mesh(MESH_LAVAFALL, 1);
+  }
+  {
+    /* MESH_TUBEWORM0 & MESH_TUBEWORM1: Giant Hydrothermal Tube Worm Colonies (Riftia pachyptila) */
+    for (int k = 0; k < 2; k++) {
+      int id = MESH_TUBEWORM0 + k;
+      geo_begin_mesh(id);
+      add_tubeworm_bouquet(g_geo.ranges[id].v_off, k);
+      geo_end_mesh(id, 1);
+    }
+  }
+  {
+    /* MESH_VENT_CRYSTAL: Radiating faceted hexagonal hydrothermal barite & golden pyrite crystal starburst! */
+    geo_begin_mesh(MESH_VENT_CRYSTAL);
+    uint32_t bv = g_geo.ranges[MESH_VENT_CRYSTAL].v_off;
+    uint32_t saved_seed = mg_seed;
+    mg_seed = 0xC1275A11u;
+    add_blob(bv, 0.0f, -0.05f, 0.0f, 0.42f, 0.18f, 0.42f, 12, 6, 0.24f,
+             0.16f, 0.13f, 0.10f, (float)MAT_SULFIDE_CHIMNEY);
+    for (int c = 0; c < 11; c++) {
+      float a = (float)c * 2.39996f + mg_rnd() * 0.25f;
+      float tilt = (c == 0) ? 0.08f : (0.28f + 0.62f * ((float)c / 10.0f));
+      float len = (c == 0) ? 1.42f : (0.52f + 0.82f * (1.0f - 0.55f * ((float)c / 10.0f)) * (0.75f + 0.45f * mg_rnd()));
+      float rad = 0.085f + 0.085f * (len / 1.42f);
+      float ox = cosf(a) * (0.04f + 0.18f * tilt), oz = sinf(a) * (0.04f + 0.18f * tilt);
+      add_hex_crystal(bv, ox, -0.06f, oz, cosf(a) * sinf(tilt), cosf(tilt), sinf(a) * sinf(tilt),
+                      len, rad, rad * (0.85f + 0.28f * mg_rnd()),
+                      0.88f, 0.68f, 0.26f, (float)MAT_MINERAL_CRYSTAL);
+    }
+    mg_seed = saved_seed;
+    geo_end_mesh(MESH_VENT_CRYSTAL, 1);
+  }
+  {
+    /* MESH_POLAR_SEASTAR: Natural colony of 3 sculpted 5-armed crimson Antarctic Sea Stars (Odontaster validus) */
+    geo_begin_mesh(MESH_POLAR_SEASTAR);
+    uint32_t bv = g_geo.ranges[MESH_POLAR_SEASTAR].v_off;
+    add_polar_seastar(bv,  0.00f,  0.00f,  0.00f, 0.25f, 1.00f);
+    add_polar_seastar(bv,  0.88f, -0.02f,  0.52f, 1.42f, 0.74f);
+    add_polar_seastar(bv, -0.76f, -0.03f,  0.64f, 2.68f, 0.62f);
+    geo_end_mesh(MESH_POLAR_SEASTAR, 1);
+  }
+  {
+    /* MESH_ANCHOR_ICE_FLOWER: Delicate radiating 14-blade faceted hoarfrost anchor-ice platelet rosette! */
+    geo_begin_mesh(MESH_ANCHOR_ICE_FLOWER);
+    uint32_t bv = g_geo.ranges[MESH_ANCHOR_ICE_FLOWER].v_off;
+    uint32_t saved_seed = mg_seed;
+    mg_seed = 0xA1CE0F10u;
+    for (int f = 0; f < 14; f++) {
+      float a = (float)f * 2.39996f + (mg_rnd() - 0.5f) * 0.18f;
+      float tilt = 0.25f + 0.92f * ((float)f / 13.0f);
+      float len = (0.48f + 0.88f * (1.0f - 0.45f * ((float)f / 13.0f))) * (0.80f + 0.35f * mg_rnd());
+      /* Thin flat hexagonal ice platelet blade (rx wide, rz razor-thin!) */
+      float rw = 0.12f + 0.10f * mg_rnd();
+      float rt = 0.024f + 0.014f * mg_rnd();
+      /* col.b = 1.0, col.r = 0.22 flags prismatic anchor-ice flower in MAT_POLAR_BENTHIC! */
+      add_hex_crystal(bv, cosf(a) * 0.08f, -0.05f, sinf(a) * 0.08f,
+                      cosf(a) * sinf(tilt), cosf(tilt), sinf(a) * sinf(tilt),
+                      len, rw, rt, 0.22f, 0.84f, 1.00f, (float)MAT_POLAR_BENTHIC);
+    }
+    mg_seed = saved_seed;
+    geo_end_mesh(MESH_ANCHOR_ICE_FLOWER, 1);
+  }
+  {
+    /* MESH_POLAR_SPONGE: Giant Antarctic Volcano Glass Sponges (Anoxycalyx joubini) — 3 fluted hollow pale-gold barrels! */
+    geo_begin_mesh(MESH_POLAR_SPONGE);
+    uint32_t bv = g_geo.ranges[MESH_POLAR_SPONGE].v_off;
+    static const float sp_cfg[3][4] = {
+      {  0.00f,  0.00f, 1.95f, 0.52f },
+      {  0.74f,  0.42f, 1.38f, 0.40f },
+      { -0.62f,  0.54f, 1.12f, 0.34f }
+    };
+    geo_col(0.88f, 0.80f, 0.56f, (float)MAT_POLAR_BENTHIC);
+    for (int s = 0; s < 3; s++) {
+      float ox = sp_cfg[s][0], oz = sp_cfg[s][1], H = sp_cfg[s][2], R = sp_cfg[s][3];
+      const int NY = 28, NA = 24;
+      uint32_t st = g_geo.nv - bv;
+      for (int iy = 0; iy <= NY; iy++) {
+        float t = (float)iy / (float)NY;
+        float y = -0.18f + t * (H + 0.18f);
+        float leanx = ox + 0.16f * sinf(t * 2.4f + (float)s * 1.9f);
+        float leanz = oz + 0.14f * cosf(t * 2.1f + (float)s * 1.3f);
+        /* Classic volcano-barrel bulge -> narrow osculum lip -> recessed hollow crater inside top! */
+        float prof = 0.72f + 0.38f * sinf(t * MG_PI * 0.88f) + 0.28f * expf(-t * 7.5f);
+        float rad = R * prof;
+        if (iy == NY - 1) { rad *= 0.68f; y -= 0.08f; }
+        else if (iy == NY) { rad *= 0.42f; y -= H * 0.42f; }
+        for (int ia = 0; ia < NA; ia++) {
+          float ang = (float)ia * MG_TAU / (float)NA;
+          float rib = 0.11f * sinf(ang * 9.0f + t * 5.0f + (float)s) + 0.08f * sinf(t * 22.0f + ang * 4.0f);
+          float r = rad * (1.0f + rib * (iy < NY - 1 ? 1.0f : 0.25f));
+          geo_v(leanx + cosf(ang) * r, y, leanz + sinf(ang) * r, (float)ia / (float)NA, t);
+        }
+      }
+      geo_add_lathe_tris(st, NY, NA, 0);
+    }
+    geo_end_mesh(MESH_POLAR_SPONGE, 1);
+  }
+  {
+    /* MESH_DYN_BUBBLE: Tiny realistic smooth oblate underwater micro-bubble (2.5cm radius -> delicate fizzy wakes!) */
+    geo_begin_mesh(MESH_DYN_BUBBLE);
+    const int NU = 14, NV = 8;
+    geo_col(0.86f, 0.96f, 1.0f, (float)MAT_AIR_BUBBLE);
+    for (int iv = 0; iv <= NV; iv++) {
+      float th = (float)iv / (float)NV * MG_PI;
+      float sth = sinf(th), cth = cosf(th);
+      /* Keep tiny non-zero pole radius so vertex normals are always strictly unit-length (zero NaN!) */
+      float rr = fmaxf(sth, 0.025f);
+      for (int iu = 0; iu < NU; iu++) {
+        float ph = (float)iu / (float)NU * MG_TAU;
+        geo_v(rr * cosf(ph) * 0.025f, cth * 0.021f, rr * sinf(ph) * 0.025f, (float)iu / (float)NU, (float)iv / (float)NV);
+      }
+    }
+    geo_add_lathe_tris(0, NV, NU, 1);
+    geo_end_mesh(MESH_DYN_BUBBLE, 1);
+  }
+  // === [/OWNER: magma-cryo-designer] ===
+
+  /* === [OWNER: aurora-optics-designer] (meshes 48..51) === */
+  /* ==== 48-51. CHISELED TABULAR MONOLITH, BRASH-ICE COLLARS, REEF SEA-FAN & ARCTIC SEABIRD ==== */
+  {
+    /* Monumental 176x132x176 L3-SDF Colossal Tilted Tabular Greenland Calving Monolith with V-Crevasse! */
+    geo_begin_mesh(MESH_ICEBERG3);
+    l3_sdf_extract(g_geo.ranges[MESH_ICEBERG3].v_off, 176, 132, 176,
+                   -28.0f, -12.0f, -24.0f, 28.0f, 24.0f, 24.0f,
+                   sdf_iceberg, col_iceberg, 2, (float)MAT_GLACIAL_ICE, 1);
+    geo_end_mesh(MESH_ICEBERG3, 1);
+  }
+  {
+    /* Floating Angular Brash-Ice & Calved Growler Cluster (9 faceted chunks w/ submerged sapphire keels!) */
+    geo_begin_mesh(MESH_BRASH_ICE);
+    uint32_t bv = g_geo.ranges[MESH_BRASH_ICE].v_off;
+    static const float bc[9][6] = {
+      {  0.0f,  0.0f, 1.42f, 0.52f, 1.35f, 0.2f },
+      {  2.4f,  1.1f, 0.96f, 0.36f, 0.95f, 1.4f },
+      { -2.2f,  1.5f, 1.12f, 0.42f, 1.10f, 2.7f },
+      {  1.6f, -2.3f, 0.84f, 0.30f, 0.85f, 4.1f },
+      { -2.8f, -1.7f, 0.78f, 0.28f, 0.78f, 5.2f },
+      {  3.8f, -0.6f, 0.62f, 0.22f, 0.65f, 0.9f },
+      { -0.7f,  3.4f, 0.68f, 0.24f, 0.72f, 3.4f },
+      { -3.9f,  0.5f, 0.54f, 0.18f, 0.58f, 2.1f },
+      {  0.8f, -3.7f, 0.50f, 0.16f, 0.55f, 4.8f }
+    };
+    for (int k = 0; k < 9; k++)
+      add_brash_chunk(bv, bc[k][0], bc[k][1], bc[k][2], bc[k][3], bc[k][4], bc[k][5], k * 19 + 7);
+    geo_end_mesh(MESH_BRASH_ICE, 1);
+  }
+  {
+    /* Delicate Lacy Gorgonian Sea-Fan Coral (reticulated flat-fanned crimson/gold reef coral!) */
+    geo_begin_mesh(MESH_REEF_SEAFAN);
+    uint32_t bv = g_geo.ranges[MESH_REEF_SEAFAN].v_off;
+    add_blob(bv, 0.0f, -0.05f, 0.0f, 0.16f, 0.12f, 0.16f, 10, 6, 0.20f, 0.65f, 0.22f, 0.28f, (float)MAT_CORAL_BRANCH);
+    for (int s = 0; s < 5; s++) {
+      float a = -0.88f + 0.44f * (float)s;
+      add_reef_seafan_branch(bv, sinf(a) * 0.06f, 0.0f, 0.0f,
+                             sinf(a), cosf(a), (s & 1) ? 0.06f : -0.06f,
+                             0.68f + 0.16f * cosf(a), 0.048f, 3);
+    }
+    geo_end_mesh(MESH_REEF_SEAFAN, 1);
+  }
+  {
+    /* Graceful Soaring Arctic Tern / Fjord Seabird (cambered M-arched wings + forked swallow-tail!) */
+    geo_begin_mesh(MESH_DYN_BIRD);
+    uint32_t bv = g_geo.ranges[MESH_DYN_BIRD].v_off;
+    const int NL = 10, NS = 8;
+    for (int i = 0; i < NL; i++) {
+      float u = (float)i / (float)(NL - 1); /* 0 = beak (+0.48) -> 1 = tail root (-0.42) */
+      float zz = 0.48f - u * 0.90f;
+      float body = sinf(powf(u, 0.58f) * MG_PI);
+      float rx = fmaxf(0.085f * body, 0.008f);
+      float ry = fmaxf(0.075f * body, 0.008f);
+      if (i == 0 || i == NL - 1) { rx = 0.006f; ry = 0.006f; }
+      for (int s = 0; s < NS; s++) {
+        float ang = (float)s * MG_TAU / (float)NS;
+        geo_col(0.88f, 0.91f, 0.95f, (float)MAT_SEABIRD);
+        geo_v(cosf(ang) * rx, sinf(ang) * ry, zz, 0.0f, u);
+      }
+    }
+    geo_add_lathe_tris(0, NL - 1, NS, 1);
+    /* Swept forked Arctic Tern tail feathers */
+    for (int side = -1; side <= 1; side += 2) {
+      uint32_t tst = g_geo.nv - bv;
+      geo_col(0.84f, 0.88f, 0.94f, (float)MAT_SEABIRD);
+      geo_v(0.0f, 0.01f, -0.32f, 0.1f, 0.8f);
+      geo_v(side * 0.16f, 0.02f, -0.68f, 0.5f, 1.0f);
+      geo_v(0.0f, 0.00f, -0.50f, 0.2f, 0.9f);
+      geo_add_tri(tst, side > 0 ? tst + 2 : tst + 1, side > 0 ? tst + 1 : tst + 2);
+    }
+    /* High-aspect-ratio cambered gull-arched wings (double-sided airfoil!) */
+    const int NX = 24, NZ = 5;
+    for (int pass = 0; pass < 2; pass++) {
+      float sgn = (pass == 0) ? 1.0f : -1.0f;
+      uint32_t wst = g_geo.nv - bv;
+      for (int iz = 0; iz <= NZ; iz++) {
+        float vz = (float)iz / (float)NZ;
+        for (int ix = 0; ix <= NX; ix++) {
+          float vx = (float)ix / (float)NX * 2.0f - 1.0f;
+          float ax = fabsf(vx);
+          float x = vx * 1.12f;
+          /* Graceful forward inner wing -> swept-back tapered primary wingtip */
+          float lead_z = 0.18f + 0.14f * sinf(ax * MG_PI) - 0.34f * ax * ax;
+          float chord  = 0.30f * powf(1.0f - 0.82f * ax, 0.65f) + 0.025f;
+          float z = lead_z - vz * chord;
+          /* Iconic soaring gull M-dihedral arch so sc.y oscillation animates smooth wingbeats! */
+          float arch = 0.26f * sinf(ax * MG_PI * 0.92f) - 0.14f * ax * ax + 0.03f * sinf(vz * MG_PI);
+          float th = (0.026f * (1.0f - 0.72f * ax) + 0.005f) * sinf(vz * MG_PI);
+          /* Dark slate primary tips vs pale pearl body/inner wings */
+          float tipDark = mg_smooth(0.62f, 0.96f, ax);
+          geo_col(0.86f - 0.62f * tipDark, 0.90f - 0.62f * tipDark, 0.94f - 0.58f * tipDark, (float)MAT_SEABIRD);
+          geo_v(x, arch + sgn * th, z, ax, vz);
+        }
+      }
+      geo_add_grid_tris(wst, NX, NZ, pass == 0 ? 1 : 0);
+    }
+    geo_end_mesh(MESH_DYN_BIRD, 1);
+  }
+  /* === [END OWNER: aurora-optics-designer] === */
+
   /* ============================================================================
    * STATIC WORLD INSTANCES ACROSS ALL 5 ZONES (7 ACTS)
    * ============================================================================ */
@@ -1686,33 +2777,111 @@ static void generate_all_geometry(void) {
                  (mg_rnd() - 0.5f) * 0.18f, mg_rnd() * 6.283f, (mg_rnd() - 0.5f) * 0.18f,
                  sc, sc * (0.85f + 0.35f * mg_rnd()), sc, (uint32_t)(i * 17 + 3));
   }
-  for (int i = 0; i < 210; i++) {
-    /* Strictly on canyon floor/slopes BEFORE the shelf drop-off (z = 16..60) & rooted into EXACT eroded reef_H! */
-    float z = 16.0f + mg_rnd() * 44.0f;
+  /* === [OWNER: aurora-optics-designer] === */
+  /* Leaner, better-framed Giant Kelp Cathedral (152 stalks instead of 210 -> cuts t=30.5s BVH peak!) + drop-off lip kelp */
+  for (int i = 0; i < 152; i++) {
+    float z = 16.0f + mg_rnd() * 48.0f;
     float cx = 5.5f * sinf(z * 0.048f) - 2.0f * cosf(z * 0.025f);
     float side = (i & 1) ? 1.0f : -1.0f;
-    float dist = 4.6f + powf(mg_rnd(), 0.85f) * 22.0f;
+    float dist = 5.4f + powf(mg_rnd(), 0.82f) * 22.0f;
     float x = cx + side * dist;
-    float y = sample_grid_H(reef_H, 400, 400, -80.0f, 80.0f, -45.0f, 115.0f, x, z) - 0.12f;
+    float y = sample_grid_H(reef_H, 400, 400, -80.0f, 80.0f, -45.0f, 115.0f, x, z) - 0.14f;
     if (y < -22.0f || y > -3.5f) continue;
     uint32_t bid = (uint32_t)(MESH_KELP0 + (i % 3));
-    float sc = 0.78f + mg_rnd() * 0.52f;
+    float sc = 0.82f + mg_rnd() * 0.54f;
     geo_add_inst(bid, x, y, WZ_REEF + z,
                  (mg_rnd() - 0.5f) * 0.08f, mg_rnd() * 6.283f, (mg_rnd() - 0.5f) * 0.08f,
-                 sc, sc * (0.90f + 0.32f * mg_rnd()), sc, (uint32_t)(i * 31 + 7));
+                 sc, sc * (0.94f + 0.34f * mg_rnd()), sc, (uint32_t)(i * 31 + 7));
   }
+  /* Delicate lacy Gorgonian Sea-Fans adorning Sea-Arch flanks & canyon walls + dramatic Act 1 Shelf Drop-Off cliffs (z=56..92)! */
+  for (int i = 0; i < 64; i++) {
+    float z = -12.0f + mg_rnd() * 76.0f;
+    float cx = 5.5f * sinf(z * 0.048f) - 2.0f * cosf(z * 0.025f);
+    float side = (i & 1) ? 1.0f : -1.0f;
+    float dist = 5.5f + powf(mg_rnd(), 0.80f) * 20.0f;
+    float x = cx + side * dist;
+    float y = sample_grid_H(reef_H, 400, 400, -80.0f, 80.0f, -45.0f, 115.0f, x, z) - 0.15f;
+    if (y > -3.0f || y < -24.0f) continue;
+    float sc = 0.72f + mg_rnd() * 0.95f;
+    geo_add_inst(MESH_REEF_SEAFAN, x, y, WZ_REEF + z,
+                 (mg_rnd() - 0.5f) * 0.25f, mg_rnd() * 6.283f, -side * (0.28f + 0.35f * mg_rnd()),
+                 sc, sc, sc, (uint32_t)(820 + i * 13));
+  }
+  /* Monumental Act 1 Continental Shelf Drop-Off Escarpment corals & sea-fans anchored FLUSH into framing cliffs (z=58..92)! */
+  for (int i = 0; i < 76; i++) {
+    float z = 58.0f + ((float)i / 75.0f) * 34.0f + (mg_rnd() - 0.5f) * 2.5f;
+    float cx = 5.5f * sinf(z * 0.048f) - 2.0f * cosf(z * 0.025f);
+    float side = (i & 1) ? 1.0f : -1.0f;
+    /* Keep strictly on solid upper escarpment shoulder (d >= 15.8m) & embed deeply so ZERO corals ever hang off sheer wall! */
+    float dist = 15.8f + powf(mg_rnd(), 0.78f) * 12.5f;
+    float x = cx + side * dist;
+    float y_here = sample_grid_H(reef_H, 400, 400, -80.0f, 80.0f, -45.0f, 115.0f, x, z);
+    float y_in   = sample_grid_H(reef_H, 400, 400, -80.0f, 80.0f, -45.0f, 115.0f, x - side * 1.8f, z);
+    /* Anchor to lower of center & inner rim minus 0.75m embed -> 100% flush grounded on steep cliffs! */
+    float y = fminf(y_here, y_in) - 0.75f;
+    if (y > -3.2f || y < -26.0f) continue;
+    uint32_t bid = (i % 3 == 0) ? (uint32_t)MESH_REEF_SEAFAN : ((i % 3 == 1) ? (uint32_t)MESH_CORAL_TABLE : (uint32_t)MESH_CORAL_STAG0);
+    float sc = (bid == MESH_CORAL_TABLE ? 1.10f : 0.90f) + mg_rnd() * 0.95f;
+    geo_add_inst(bid, x + side * 0.65f, y, WZ_REEF + z,
+                 (mg_rnd() - 0.5f) * 0.18f, mg_rnd() * 6.283f, -side * (bid == MESH_CORAL_TABLE ? 0.18f : 0.42f),
+                 sc, sc, sc, (uint32_t)(920 + i * 19));
+  }
+  /* === [END OWNER: aurora-optics-designer] === */
 
   /* ZONE 1: ABYSSAL TWILIGHT CANYON */
+  /* === [OWNER: halocline-designer] === */
   geo_add_inst(MESH_ABYSS_CANYON, 0, 0, WZ_ABYSS, 0, 0, 0, 1, 1, 1, 100);
-  for (int i = 0; i < 72; i++) {
-    float z = -5.0f + mg_rnd() * 95.0f;
-    float cx = 5.0f * sinf(z * 0.055f), side = (i & 1) ? 1.0f : -1.0f;
-    float x = cx + side * (9.0f + mg_rnd() * 14.0f);
-    float y = sample_grid_H(abyss_H, 300, 300, -52.0f, 52.0f, -25.0f, 105.0f, x, z) - 0.25f;
-    float sc = 0.65f + mg_rnd() * 1.05f;
-    geo_add_inst(MESH_GLASS_SPONGE, x, y, WZ_ABYSS + z,
-                 (mg_rnd() - 0.5f) * 0.4f, mg_rnd() * 6.283f, -side * 0.55f, sc, sc, sc, (uint32_t)(i * 23));
+  /* 3 Monumental L3-SDF Hexagonal Basalt Rift Arches spanning high across the Abyssal Nave (11.8x9.5m open tunnel!) */
+  static const float abyss_arches[3][3] = {
+    { 21.0f,  0.12f, 1.04f },
+    { 44.0f, -0.14f, 1.10f },
+    { 66.0f,  0.10f, 1.15f }
+  };
+  for (int i = 0; i < 3; i++) {
+    float az = abyss_arches[i][0];
+    float ax = 5.0f * sinf(az * 0.055f);
+    geo_add_inst(MESH_ABYSS_ARCH, ax, 0.3f * (float)i, WZ_ABYSS + az,
+                 0.0f, abyss_arches[i][1], 0.0f,
+                 abyss_arches[i][2], 1.0f, abyss_arches[i][2], (uint32_t)(105 + i));
   }
+  /* 22 Clustered Giant's Causeway Fractured Hexagonal Obsidian Organ-Pipe Monoliths framing both walls! */
+  for (int i = 0; i < 22; i++) {
+    float z = 4.0f + ((float)i / 21.0f) * 74.0f + (mg_rnd() - 0.5f) * 2.5f;
+    float cx = 5.0f * sinf(z * 0.055f);
+    float side = (i & 1) ? 1.0f : -1.0f;
+    float dist = 11.4f + mg_rnd() * 8.0f;
+    float x = cx + side * dist;
+    float y = sample_grid_H(abyss_H, 300, 300, -52.0f, 52.0f, -25.0f, 105.0f, x, z) - 2.0f;
+    float sc = 0.78f + mg_rnd() * 0.68f;
+    geo_add_inst(MESH_BASALT_PILLAR, x, y, WZ_ABYSS + z,
+                 (mg_rnd() - 0.5f) * 0.06f, mg_rnd() * MG_TAU, -side * (0.04f + 0.06f * mg_rnd()),
+                 sc, sc * (0.85f + 0.45f * mg_rnd()), sc, (uint32_t)(120 + i));
+  }
+  /* 64 Rooted Tall Lacy Euplectella Glass-Sponge Spires along canyon ledges (anchored -0.55m into rock!) */
+  for (int i = 0; i < 64; i++) {
+    float z = 0.0f + mg_rnd() * 84.0f;
+    float cx = 5.0f * sinf(z * 0.055f), side = (i & 1) ? 1.0f : -1.0f;
+    float x = cx + side * (8.4f + mg_rnd() * 11.0f);
+    float y = sample_grid_H(abyss_H, 300, 300, -52.0f, 52.0f, -25.0f, 105.0f, x, z) - 0.55f;
+    float sc = 0.72f + mg_rnd() * 0.90f;
+    geo_add_inst(MESH_GLASS_SPONGE, x, y, WZ_ABYSS + z,
+                 (mg_rnd() - 0.5f) * 0.24f, mg_rnd() * MG_TAU, -side * (0.28f + 0.22f * mg_rnd()),
+                 sc, sc, sc, (uint32_t)(i * 23 + 1));
+  }
+  /* 96 Bioluminescent Deep-Sea Gorgonian Sea-Fan & Sea-Pen Groves encrusting walls & floor ledges! */
+  for (int i = 0; i < 96; i++) {
+    float z = 2.0f + mg_rnd() * 82.0f;
+    float cx = 5.0f * sinf(z * 0.055f), side = (i & 1) ? 1.0f : -1.0f;
+    float dist = (i % 5 == 0) ? (3.5f + mg_rnd() * 5.0f) : (8.0f + mg_rnd() * 11.5f);
+    float x = cx + side * dist;
+    float y = sample_grid_H(abyss_H, 300, 300, -52.0f, 52.0f, -25.0f, 105.0f, x, z) - 0.50f;
+    float sc = 0.78f + mg_rnd() * 1.10f;
+    float tiltZ = (dist > 7.5f) ? (-side * (0.34f + 0.24f * mg_rnd())) : ((mg_rnd() - 0.5f) * 0.16f);
+    geo_add_inst(MESH_SEA_FAN, x, y, WZ_ABYSS + z,
+                 (mg_rnd() - 0.5f) * 0.20f, mg_rnd() * MG_TAU, tiltZ,
+                 sc, sc * (0.90f + 0.32f * mg_rnd()), sc, (uint32_t)(200 + i * 19));
+  }
+  /* === [/OWNER: halocline-designer] === */
 
   /* ZONE 2: HYDROTHERMAL VENT FIELD */
   geo_add_inst(MESH_MAGMA_VALLEY, 0, 0, WZ_MAGMA, 0, 0, 0, 1, 1, 1, 200);
@@ -1747,13 +2916,93 @@ static void generate_all_geometry(void) {
                  (mg_rnd() - 0.5f) * 0.12f, mg_rnd() * 6.283f, (mg_rnd() - 0.5f) * 0.12f,
                  sc, sc * (0.88f + 0.42f * mg_rnd()), sc, (uint32_t)(350 + i));
   }
+  // === [OWNER: magma-cryo-designer] ===
+  {
+    uint32_t saved_seed = mg_seed;
+    mg_seed = 0x3A6AA001u;
+    /* Single Zone-2 terrain-conformed multi-chute MESH_LAVAFALL welded seamlessly onto magma_H! */
+    geo_add_inst(MESH_LAVAFALL, 0.0f, 0.0f, WZ_MAGMA, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 385u);
 
-  /* ZONE 3: HALOCLINE BRINE MIRROR POOL — 100% Collision-Free Outer-Rim Cenote Arches & L3-SDF Hoodoos! */
-  geo_add_inst(MESH_BRINE_BASIN, 0, 0, WZ_BRINE, 0, 0, 0, 1, 1, 1, 400);
+    /* Organic Giant Scarlet-Plumed Tube Worm Colonies clustered tightly at chimney bases & hydrothermal rock pockets! */
+    for (int i = 0; i < 8; i++) {
+      float vz = hero_vents[i][1], vsc = hero_vents[i][2];
+      float side = (hero_vents[i][0] > 0.0f) ? 1.0f : -1.0f;
+      float vx = 4.2f * sinf(vz * 0.068f) + hero_vents[i][0];
+      /* 3 natural clusters hugging the warm base collar of each hero chimney */
+      for (int c = 0; c < 3; c++) {
+        float ang = (side > 0.0f ? MG_PI : 0.0f) + ((float)c - 1.0f) * 0.72f + (mg_rnd() - 0.5f) * 0.28f;
+        float rad = (2.1f + 1.3f * mg_rnd()) * vsc;
+        float tx = vx + cosf(ang) * rad;
+        float tz = vz + sinf(ang) * rad;
+        float cx_l = 4.2f * sinf(tz * 0.068f);
+        if (fabsf(tx - cx_l) < 4.9f) tx = cx_l + side * 5.0f;
+        float ty = sample_grid_H(magma_H, 360, 360, -65.0f, 65.0f, -45.0f, 95.0f, tx, tz) - 0.16f;
+        float sc = 0.56f + 0.36f * mg_rnd();
+        geo_add_inst((uint32_t)(MESH_TUBEWORM0 + ((i + c) & 1)), tx, ty, WZ_MAGMA + tz,
+                     (mg_rnd() - 0.5f) * 0.18f, mg_rnd() * MG_TAU, -side * (0.14f + 0.14f * mg_rnd()),
+                     sc, sc * (0.85f + 0.32f * mg_rnd()), sc, (uint32_t)(800 + i * 8 + c));
+      }
+    }
+    /* 16 selective small accent colonies nestled beside rocky fissure pockets (keeps lava river & obsidian hero!) */
+    for (int i = 0; i < 16; i++) {
+      float z = 8.0f + ((float)i / 15.0f) * 56.0f + (mg_rnd() - 0.5f) * 2.2f;
+      float cx = 4.2f * sinf(z * 0.068f);
+      float side = (i & 1) ? 1.0f : -1.0f;
+      float dist = 5.8f + powf(mg_rnd(), 0.78f) * 4.8f;
+      float x = cx + side * dist;
+      float y = sample_grid_H(magma_H, 360, 360, -65.0f, 65.0f, -45.0f, 95.0f, x, z) - 0.16f;
+      float sc = 0.50f + 0.38f * mg_rnd();
+      geo_add_inst((uint32_t)(MESH_TUBEWORM0 + (i & 1)), x, y, WZ_MAGMA + z,
+                   (mg_rnd() - 0.5f) * 0.20f, mg_rnd() * MG_TAU, -side * (0.18f + 0.18f * mg_rnd()),
+                   sc, sc * (0.86f + 0.30f * mg_rnd()), sc, (uint32_t)(860 + i));
+    }
+
+    /* 58 Faceted Hydrothermal Barite & Golden-Pyrite Mineral Crystal Starbursts encrusting vents & rift rims (strictly clear of lavafalls!) */
+    static const float lf_z[5] = { 14.2f, 21.5f, 28.8f, 36.8f, 44.5f };
+    static const float lf_s[5] = {  1.0f, -1.0f,  1.0f, -1.0f,  1.0f };
+    for (int i = 0; i < 58; i++) {
+      float z = 3.0f + ((float)i / 57.0f) * 66.0f + (mg_rnd() - 0.5f) * 2.5f;
+      float cx = 4.2f * sinf(z * 0.068f);
+      float side = (i & 1) ? 1.0f : -1.0f;
+      float dist = 4.6f + powf(mg_rnd(), 0.75f) * 8.5f;
+      /* Shift clear of any lavafall chute on the same canyon wall so ZERO crystals poke through molten channels! */
+      for (int lc = 0; lc < 5; lc++) {
+        if (side * lf_s[lc] > 0.0f && fabsf(z - lf_z[lc]) < 3.4f) {
+          z += (z >= lf_z[lc]) ? 3.5f : -3.5f;
+          cx = 4.2f * sinf(z * 0.068f);
+        }
+      }
+      float x = cx + side * dist;
+      float y = sample_grid_H(magma_H, 360, 360, -65.0f, 65.0f, -45.0f, 95.0f, x, z) - 0.14f;
+      float sc = 0.55f + 0.72f * mg_rnd();
+      geo_add_inst(MESH_VENT_CRYSTAL, x, y, WZ_MAGMA + z,
+                   (mg_rnd() - 0.5f) * 0.25f, mg_rnd() * MG_TAU, -side * (0.15f + 0.25f * mg_rnd()),
+                   sc, sc * (0.85f + 0.40f * mg_rnd()), sc, (uint32_t)(910 + i));
+    }
+    mg_seed = saved_seed;
+  }
+  // === [/OWNER: magma-cryo-designer] ===
+
+  /* ZONE 3: HALOCLINE BRINE MIRROR POOL — Cenote Vault, Stalactite Curtains, Sunken Selenite Crystal Cathedral & Ribs! */
+  /* === [OWNER: halocline-designer] === */
+  geo_add_inst(MESH_BRINE_BASIN,  0, 0, WZ_BRINE, 0, 0, 0, 1, 1, 1, 400);
+  geo_add_inst(MESH_CENOTE_VAULT, 0, 0, WZ_BRINE, 0, 0, 0, 1, 1, 1, 404);
   /* All 3 giant cenote vaults centered cleanly at (0,0,WZ_BRINE) with radius ~33m -> feet strictly on outer rim! */
   geo_add_inst(MESH_KARST_ARCH,  0.0f, 1.8f, WZ_BRINE, 0, 0.28f, 0, 1.38f, 1.24f, 1.35f, 401);
   geo_add_inst(MESH_KARST_ARCH,  0.0f, 2.2f, WZ_BRINE, 0, 1.32f, 0, 1.44f, 1.30f, 1.38f, 402);
   geo_add_inst(MESH_KARST_ARCH,  0.0f, 1.6f, WZ_BRINE, 0, 2.38f, 0, 1.34f, 1.20f, 1.30f, 403);
+  /* 20 Hanging Fluted Travertine Stalactite Curtains draping the Cenote Oculus Lip & Vault Rim (strictly y > 9.5m!) */
+  for (int i = 0; i < 20; i++) {
+    float ang = (float)i * (MG_TAU / 20.0f) + 0.15f * mg_rnd();
+    int inner = (i < 10);
+    float rad = inner ? (11.2f + 2.6f * sinf(ang * 3.0f + 0.55f) + 1.2f * mg_rnd())
+                      : (17.5f + 5.5f * mg_rnd());
+    float topY = inner ? (21.2f - 0.0098f * rad * rad) : (20.5f - 0.0098f * rad * rad);
+    float sc = inner ? (0.72f + 0.36f * mg_rnd()) : (0.85f + 0.42f * mg_rnd());
+    geo_add_inst(MESH_STALACTITE_CURTAIN, cosf(ang) * rad, topY, WZ_BRINE + sinf(ang) * rad,
+                 (mg_rnd() - 0.5f) * 0.06f, mg_rnd() * MG_TAU, (mg_rnd() - 0.5f) * 0.06f,
+                 sc, sc * (0.85f + 0.30f * mg_rnd()), sc, (uint32_t)(450 + i));
+  }
   for (int i = 0; i < 22; i++) {
     float ang = (float)i * MG_TAU / 22.0f + mg_rnd() * 0.14f;
     float rim_r = 24.0f + 4.0f * sinf(ang * 3.0f + 0.6f) + 2.2f * cosf(ang * 5.0f);
@@ -1766,6 +3015,63 @@ static void generate_all_geometry(void) {
                  (mg_rnd() - 0.5f) * 0.08f, mg_rnd() * 6.283f, (mg_rnd() - 0.5f) * 0.08f,
                  sc, sc * (0.76f + 0.44f * mg_rnd()), sc, (uint32_t)(420 + i));
   }
+  /* 6 Hero Plunge-Sightline + 22 Encircling Naica Selenite Crystal Cathedral Clusters strictly below y=-0.42m! */
+  static const float hero_crys[6][5] = {
+    /* x,      z,     yaw,   sc,    max_top_y */
+    { -2.4f,  7.6f,  0.45f, 1.38f, -0.45f }, /* Left foreground crystal cathedral spire */
+    { -2.0f, -0.4f, -0.82f, 1.34f, -0.45f }, /* Right foreground crystal cathedral spire */
+    { -7.8f,  2.6f,  1.15f, 1.55f, -0.45f }, /* Center-deep monumental crystal spire ahead of plunge! */
+    {-11.2f,  5.4f,  2.20f, 1.48f, -0.50f }, /* Deep left backlit crystal cluster */
+    {-10.8f, -0.6f, -1.95f, 1.42f, -0.50f }, /* Deep right backlit crystal cluster */
+    {  0.4f,  3.6f,  0.80f, 0.85f, -4.30f }  /* Low glowing foreground geode bed directly beneath plunge glide! */
+  };
+  for (int i = 0; i < 6; i++) {
+    float cx = hero_crys[i][0], cz = hero_crys[i][1];
+    float fy = sample_grid_H(brine_H, 340, 340, -55.0f, 55.0f, -55.0f, 55.0f, cx, cz) - 0.15f;
+    float max_sy = (hero_crys[i][4] - fy) / 5.10f;
+    if (max_sy < 0.25f) continue;
+    float sy = fminf(hero_crys[i][3], max_sy);
+    float sxz = fminf(hero_crys[i][3], sy * 1.15f);
+    geo_add_inst(MESH_BRINE_CRYSTALS, cx, fy, WZ_BRINE + cz,
+                 0.0f, hero_crys[i][2], 0.0f, sxz, sy, sxz, (uint32_t)(470 + i));
+  }
+  for (int i = 0; i < 26; i++) {
+    float ang = (float)i * (MG_TAU / 26.0f) + 0.12f * (mg_rnd() - 0.5f);
+    float rad = 5.8f + powf(mg_rnd(), 0.72f) * 13.5f;
+    float cx = cosf(ang) * rad, cz = sinf(ang) * rad;
+    /* Strict >= 4.4m horizontal safety clearance around Act 4 plunge point (+4.5, +5.1)! */
+    float dp = sqrtf((cx - 4.5f) * (cx - 4.5f) + (cz - 5.1f) * (cz - 5.1f));
+    if (dp < 4.4f) continue;
+    float fy = sample_grid_H(brine_H, 340, 340, -55.0f, 55.0f, -55.0f, 55.0f, cx, cz) - 0.15f;
+    if (fy > -2.3f) continue;
+    float want = 0.72f + 0.78f * mg_rnd();
+    float sy = fminf(want, (-0.42f - fy) / 5.10f);
+    if (sy < 0.28f) continue;
+    float sxz = fminf(want, sy * 1.18f);
+    geo_add_inst(MESH_BRINE_CRYSTALS, cx, fy, WZ_BRINE + cz,
+                 (mg_rnd() - 0.5f) * 0.10f, mg_rnd() * MG_TAU, (mg_rnd() - 0.5f) * 0.10f,
+                 sxz, sy, sxz, (uint32_t)(480 + i));
+  }
+  /* 6 Sunken Calcified Travertine Skeletal Arch-Ribs arching beneath the emerald brine! */
+  static const float brine_ribs[6][4] = {
+    /* x,     z,     yaw,   sc */
+    { -5.8f,  2.8f,  1.38f, 1.05f }, /* Hero sunken ribcage archway framing the plunge vista! */
+    { -3.2f, -9.8f,  0.32f, 0.96f },
+    {  9.8f, -6.5f, -0.62f, 0.94f },
+    {-12.8f, -5.2f,  0.88f, 0.92f },
+    {-11.4f,  9.5f, -0.78f, 0.95f },
+    {  0.8f, 12.6f,  0.18f, 0.92f }
+  };
+  for (int i = 0; i < 6; i++) {
+    float rx = brine_ribs[i][0], rz = brine_ribs[i][1];
+    float fy = sample_grid_H(brine_H, 340, 340, -55.0f, 55.0f, -55.0f, 55.0f, rx, rz) - 0.35f;
+    if (fy > -4.0f) continue;
+    float sy = fminf(brine_ribs[i][3], (-0.85f - fy) / 6.10f);
+    if (sy < 0.35f) continue;
+    geo_add_inst(MESH_BRINE_RIBS, rx, fy, WZ_BRINE + rz,
+                 0.0f, brine_ribs[i][2], 0.0f, brine_ribs[i][3], sy, brine_ribs[i][3], (uint32_t)(492 + i));
+  }
+  /* === [/OWNER: halocline-designer] === */
 
   /* ZONE 4: LIVING POLAR SUB-ICE CATHEDRAL (Frozen Seabed, Sub-Ice Arches, Brinicles & Narwhals!) + ARCTIC AURORA FJORD */
   geo_add_inst(MESH_ICE_CEILING, 0, 0, WZ_ICE, 0, 0, 0, 1, 1, 1, 500);
@@ -1782,18 +3088,108 @@ static void generate_all_geometry(void) {
     geo_add_inst(MESH_ICE_ARCH, ax, 0.0f, WZ_ICE + az, 0, ice_arches[i][1], 0,
                  ice_arches[i][2], 1.0f, ice_arches[i][2], (uint32_t)(505 + i));
   }
-  /* 8 Towering "Brinicle" (Finger of Death!) Hollow Brine-Icicle Columns plunging from ceiling into anchor-ice starbursts! */
-  for (int i = 0; i < 8; i++) {
-    float bz = 10.0f + (float)i * 5.2f;
-    float cx = 4.5f * sinf(bz * 0.048f) - 1.5f * cosf(bz * 0.09f);
-    float side = (i & 1) ? 1.0f : -1.0f;
-    float bx = cx + side * (6.8f + 2.8f * (float)(i % 3));
-    float fy = sample_grid_H(ice_fl_H, 260, 260, -56.0f, 56.0f, -25.0f, 90.0f, bx, bz);
-    float sc = 0.85f + 0.30f * (float)((i * 7) % 3) * 0.5f;
-    geo_add_inst(MESH_BRINICLE, bx, fy, WZ_ICE + bz,
-                 (mg_rnd() - 0.5f) * 0.05f, mg_rnd() * MG_TAU, (mg_rnd() - 0.5f) * 0.05f,
-                 sc, 1.05f, sc, (uint32_t)(510 + i));
+  // === [OWNER: magma-cryo-designer] ===
+  /* 8 Towering "Brinicle" (Finger of Death!) Hollow Brine-Icicle Columns anchored STRICTLY from solid ceiling to seabed! */
+  {
+    float brin_pos[8][3];
+    for (int i = 0; i < 8; i++) {
+      float bz = 10.0f + (float)i * 4.5f; /* 10.0..41.5 -> strictly under solid sub-ice ceiling before polynya opens! */
+      float cx = 4.5f * sinf(bz * 0.048f) - 1.5f * cosf(bz * 0.09f);
+      float lw = ice_lead_halfw(bz);
+      float side = (i & 1) ? 1.0f : -1.0f;
+      /* Keep brinicles strictly >= lw + 2.4m so EVERY top embeds cleanly into solid ice ceiling (ZERO blunt cutoffs!) */
+      float dist = fmaxf(lw + 2.4f, 7.2f + 2.4f * (float)(i % 3));
+      float bx = cx + side * dist;
+      float fy = sample_grid_H(ice_fl_H, 260, 260, -56.0f, 56.0f, -25.0f, 90.0f, bx, bz);
+      float cy = ice_ceiling_height(bx, bz);
+      float span = fmaxf((cy + 1.4f) - fy, 5.5f);
+      float sy = mg_clamp(span / 16.8f, 0.38f, 1.32f);
+      float sc = 0.84f + 0.28f * (float)((i * 7) % 3) * 0.5f;
+      geo_add_inst(MESH_BRINICLE, bx, fy, WZ_ICE + bz,
+                   (mg_rnd() - 0.5f) * 0.04f, mg_rnd() * MG_TAU, (mg_rnd() - 0.5f) * 0.04f,
+                   sc, sy, sc, (uint32_t)(510 + i));
+      brin_pos[i][0] = bx; brin_pos[i][1] = fy; brin_pos[i][2] = bz;
+    }
+
+    /* Polar Benthic Oasis (BBC Frozen Planet "Finger of Death" tableau!): Crimson Sea Stars, Hoarfrost Flowers & Volcano Sponges! */
+    uint32_t saved_seed = mg_seed;
+    mg_seed = 0xC12705EAu;
+    for (int b = 0; b < 8; b++) {
+      float bx = brin_pos[b][0], bz = brin_pos[b][2];
+      /* 5 Crimson/Tangerine Antarctic Sea-Star colonies ringing every brinicle anchor-ice starburst foot */
+      for (int c = 0; c < 5; c++) {
+        float ang = (float)c * (MG_TAU / 5.0f) + (float)b * 0.7f + (mg_rnd() - 0.5f) * 0.35f;
+        float rad = 1.6f + 2.9f * mg_rnd();
+        float sx = bx + cosf(ang) * rad, sz = bz + sinf(ang) * rad;
+        float sy = sample_grid_H(ice_fl_H, 260, 260, -56.0f, 56.0f, -25.0f, 90.0f, sx, sz) - 0.04f;
+        float hx = sample_grid_H(ice_fl_H, 260, 260, -56.0f, 56.0f, -25.0f, 90.0f, sx + 0.5f, sz) - sy;
+        float hz = sample_grid_H(ice_fl_H, 260, 260, -56.0f, 56.0f, -25.0f, 90.0f, sx, sz + 0.5f) - sy;
+        float sc = 0.52f + 0.56f * mg_rnd();
+        geo_add_inst(MESH_POLAR_SEASTAR, sx, sy, WZ_ICE + sz,
+                     mg_clamp(hz * 0.7f, -0.55f, 0.55f), mg_rnd() * MG_TAU, mg_clamp(-hx * 0.7f, -0.55f, 0.55f),
+                     sc, sc, sc, (uint32_t)(1000 + b * 8 + c));
+      }
+      /* 5 Delicate Radiating Anchor-Ice Hoarfrost Flower rosettes around each brinicle base */
+      for (int f = 0; f < 5; f++) {
+        float ang = (float)f * (MG_TAU / 5.0f) + 0.45f + (mg_rnd() - 0.5f) * 0.30f;
+        float rad = 1.2f + 3.4f * mg_rnd();
+        float fx = bx + cosf(ang) * rad, fz = bz + sinf(ang) * rad;
+        float fy = sample_grid_H(ice_fl_H, 260, 260, -56.0f, 56.0f, -25.0f, 90.0f, fx, fz) - 0.06f;
+        float sc = 0.65f + 0.65f * mg_rnd();
+        geo_add_inst(MESH_ANCHOR_ICE_FLOWER, fx, fy, WZ_ICE + fz,
+                     (mg_rnd() - 0.5f) * 0.22f, mg_rnd() * MG_TAU, (mg_rnd() - 0.5f) * 0.22f,
+                     sc, sc * (0.85f + 0.40f * mg_rnd()), sc, (uint32_t)(1100 + b * 8 + f));
+      }
+    }
+    /* 36 additional Sea-Star colonies & 40 Anchor-Ice Flowers & 42 Giant Polar Volcano Sponges across sunlit polar seabed! */
+    for (int i = 0; i < 36; i++) {
+      float z = 7.0f + ((float)i / 35.0f) * 44.0f + (mg_rnd() - 0.5f) * 2.0f;
+      float cx = 4.5f * sinf(z * 0.048f) - 1.5f * cosf(z * 0.09f);
+      float x = cx + (mg_rnd() - 0.5f) * 22.0f;
+      float y = sample_grid_H(ice_fl_H, 260, 260, -56.0f, 56.0f, -25.0f, 90.0f, x, z) - 0.04f;
+      float hx = sample_grid_H(ice_fl_H, 260, 260, -56.0f, 56.0f, -25.0f, 90.0f, x + 0.5f, z) - y;
+      float hz = sample_grid_H(ice_fl_H, 260, 260, -56.0f, 56.0f, -25.0f, 90.0f, x, z + 0.5f) - y;
+      float sc = 0.55f + 0.62f * mg_rnd();
+      geo_add_inst(MESH_POLAR_SEASTAR, x, y, WZ_ICE + z,
+                   mg_clamp(hz * 0.7f, -0.55f, 0.55f), mg_rnd() * MG_TAU, mg_clamp(-hx * 0.7f, -0.55f, 0.55f),
+                   sc, sc, sc, (uint32_t)(1200 + i));
+    }
+    for (int i = 0; i < 40; i++) {
+      float z = 7.0f + ((float)i / 39.0f) * 46.0f + (mg_rnd() - 0.5f) * 2.2f;
+      float cx = 4.5f * sinf(z * 0.048f) - 1.5f * cosf(z * 0.09f);
+      float x = cx + (mg_rnd() - 0.5f) * 26.0f;
+      float y = sample_grid_H(ice_fl_H, 260, 260, -56.0f, 56.0f, -25.0f, 90.0f, x, z) - 0.06f;
+      float sc = 0.58f + 0.78f * mg_rnd();
+      geo_add_inst(MESH_ANCHOR_ICE_FLOWER, x, y, WZ_ICE + z,
+                   (mg_rnd() - 0.5f) * 0.25f, mg_rnd() * MG_TAU, (mg_rnd() - 0.5f) * 0.25f,
+                   sc, sc * (0.85f + 0.45f * mg_rnd()), sc, (uint32_t)(1260 + i));
+    }
+    for (int i = 0; i < 42; i++) {
+      float z = 8.0f + ((float)i / 41.0f) * 46.0f + (mg_rnd() - 0.5f) * 2.2f;
+      float cx = 4.5f * sinf(z * 0.048f) - 1.5f * cosf(z * 0.09f);
+      float side = (i & 1) ? 1.0f : -1.0f;
+      float x = cx + side * (3.2f + powf(mg_rnd(), 0.78f) * 11.5f);
+      float y = sample_grid_H(ice_fl_H, 260, 260, -56.0f, 56.0f, -25.0f, 90.0f, x, z) - 0.14f;
+      float sc = 0.65f + 0.72f * mg_rnd();
+      geo_add_inst(MESH_POLAR_SPONGE, x, y, WZ_ICE + z,
+                   (mg_rnd() - 0.5f) * 0.16f, mg_rnd() * MG_TAU, (mg_rnd() - 0.5f) * 0.16f,
+                   sc, sc * (0.85f + 0.35f * mg_rnd()), sc, (uint32_t)(1320 + i));
+    }
+    /* 24 Crimson Sea-Star & Hoarfrost accents perched on visible mid-lower canyon ice slopes (y=-14..-10) framing Act 5 shots! */
+    for (int i = 0; i < 24; i++) {
+      float z = 11.0f + ((float)i / 23.0f) * 38.0f + (mg_rnd() - 0.5f) * 1.5f;
+      float cx = 4.5f * sinf(z * 0.048f) - 1.5f * cosf(z * 0.09f);
+      float side = (i & 1) ? 1.0f : -1.0f;
+      float x = cx + side * (11.0f + 5.5f * mg_rnd());
+      float y = sample_grid_H(ice_fl_H, 260, 260, -56.0f, 56.0f, -25.0f, 90.0f, x, z) - 0.05f;
+      float sc = 0.75f + 0.55f * mg_rnd();
+      geo_add_inst((i % 3 == 0) ? MESH_ANCHOR_ICE_FLOWER : MESH_POLAR_SEASTAR, x, y, WZ_ICE + z,
+                   (mg_rnd() - 0.5f) * 0.25f, mg_rnd() * MG_TAU, -side * 0.42f,
+                   sc, sc, sc, (uint32_t)(1380 + i));
+    }
+    mg_seed = saved_seed;
   }
+  // === [/OWNER: magma-cryo-designer] ===
   for (int i = 0; i < 110; i++) {
     float z = -15.0f + mg_rnd() * 72.0f; /* strictly within ice shelf (-15..57) before open lagoon! */
     float cx = 4.5f * sinf(z * 0.048f) - 1.5f * cosf(z * 0.09f);
@@ -1808,22 +3204,26 @@ static void generate_all_geometry(void) {
                  (mg_rnd() - 0.5f) * 0.09f, mg_rnd() * 6.283f, (mg_rnd() - 0.5f) * 0.09f,
                  sc, sc * (0.90f + 0.45f * mg_rnd()), sc, (uint32_t)(520 + i));
   }
-  /* Monumental L3-SDF Chiseled Faceted Gothic Sea-Arch & Twin-Spire Arctic Cathedrals framing an open panoramic fjord! */
+  /* === [OWNER: aurora-optics-designer] === */
+  /* Monumental 3-Archetype L3-SDF Chiseled Faceted Arctic Cathedrals (Gothic Arch, Twin-Needle Grotto, Tabular Calving Monolith!) */
   static const float bergs[10][5] = {
-    { -56.0f, -0.2f, 146.0f, 1.15f,  0.18f }, /* Left hero Gothic Sea-Arch Cathedral — open arch faces camera! */
-    {  58.0f, -0.2f, 138.0f, 1.12f, -0.45f }, /* Right hero Twin-Spire Faceted Glacier Monolith */
-    { -96.0f, -0.2f, 178.0f, 1.65f,  0.35f }, /* Deep left Sea-Arch massif */
-    {  92.0f, -0.2f, 174.0f, 1.62f, -1.10f }, /* Deep right twin-spire glacier */
-    { -44.0f, -0.2f, 214.0f, 1.28f, -0.15f }, /* Mid-horizon left arch framing distant fjord mountains! */
-    {  52.0f, -0.2f, 218.0f, 1.32f,  0.82f }, /* Mid-horizon right cathedral spire */
-    { -112.0f, -0.2f, 118.0f, 1.32f, 0.25f },
-    {  110.0f, -0.2f, 122.0f, 1.35f, -0.85f },
-    { -86.0f, -0.2f, 248.0f, 1.85f,  2.40f },
-    {  88.0f, -0.2f, 252.0f, 1.82f, -1.55f }
+    { -56.0f, -0.2f, 146.0f, 1.15f,  0.18f }, /* 0: Left hero Gothic Sea-Arch Cathedral — open arch faces camera! */
+    {  58.0f, -0.2f, 138.0f, 1.14f, -0.45f }, /* 1: Right hero Twin-Needle Spire & Wave-Grotto Cathedral */
+    { -96.0f, -0.2f, 178.0f, 1.62f,  0.32f }, /* 2: Deep left Colossal Tilted Tabular Calving Monolith */
+    {  92.0f, -0.2f, 174.0f, 1.58f, -1.05f }, /* 3: Deep right Gothic Arch massif */
+    { -46.0f, -0.2f, 214.0f, 1.30f, -0.22f }, /* 4: Mid-horizon left Tabular Cliff framing 3D fjord peaks! */
+    {  54.0f, -0.2f, 218.0f, 1.32f,  0.82f }, /* 5: Mid-horizon right Twin-Needle spire */
+    { -112.0f, -0.2f, 118.0f, 1.30f, 0.40f }, /* 6: Outer left Tabular wall */
+    {  110.0f, -0.2f, 122.0f, 1.32f, -0.80f }, /* 7: Outer right Twin-Needle spire */
+    { -86.0f, -0.2f, 248.0f, 1.85f,  2.40f }, /* 8: Far left Gothic massif */
+    {  88.0f, -0.2f, 252.0f, 1.80f, -1.55f }  /* 9: Far right Tabular calving glacier */
+  };
+  static const uint32_t berg_bids[10] = {
+    MESH_ICEBERG, MESH_ICEBERG2, MESH_ICEBERG3, MESH_ICEBERG, MESH_ICEBERG3,
+    MESH_ICEBERG2, MESH_ICEBERG3, MESH_ICEBERG2, MESH_ICEBERG, MESH_ICEBERG3
   };
   for (int i = 0; i < 10; i++) {
-    uint32_t bid = (i & 1) ? MESH_ICEBERG2 : MESH_ICEBERG;
-    geo_add_inst(bid, bergs[i][0], bergs[i][1], WZ_ICE + bergs[i][2],
+    geo_add_inst(berg_bids[i], bergs[i][0], bergs[i][1], WZ_ICE + bergs[i][2],
                  0, bergs[i][4], 0, bergs[i][3], bergs[i][3] * 0.92f, bergs[i][3], (uint32_t)(650 + i));
   }
   /* 24 Sculpted Polygonal Floating Pack-Ice Floes framing the foreground & midground Arctic ocean! */
@@ -1836,6 +3236,35 @@ static void generate_all_geometry(void) {
     geo_add_inst(MESH_ICE_FLOE, x, -0.05f, WZ_ICE + z,
                  (mg_rnd() - 0.5f) * 0.04f, mg_rnd() * MG_TAU, (mg_rnd() - 0.5f) * 0.04f,
                  sc, sc * (0.78f + 0.42f * mg_rnd()), sc * (0.84f + 0.34f * mg_rnd()), (uint32_t)(700 + i));
+    /* Surround foreground & midground pack-ice floes with drifting brash-ice growler collars! */
+    if (i < 16) {
+      float ba = mg_rnd() * MG_TAU;
+      float br = 5.5f * sc + 2.0f;
+      float bx = x + cosf(ba) * br, bz = z + sinf(ba) * br;
+      if (fabsf(bx) > 9.5f || bz > 112.0f) {
+        float bsc = 0.55f + 0.65f * mg_rnd();
+        geo_add_inst(MESH_BRASH_ICE, bx, -0.02f, WZ_ICE + bz,
+                     0.0f, mg_rnd() * MG_TAU, 0.0f, bsc, bsc * 0.85f, bsc, (uint32_t)(740 + i));
+      }
+    }
   }
+  /* 32 Organic Brash-Ice & Calved Growler Collars hugging the waterlines of the 6 hero Arctic icebergs! */
+  for (int b = 0; b < 6; b++) {
+    int n_cl = (b < 2) ? 7 : 4;
+    for (int k = 0; k < n_cl; k++) {
+      float ang = ((float)k / (float)n_cl) * MG_TAU + 0.35f * (float)b + (mg_rnd() - 0.5f) * 0.4f;
+      float rad = (19.5f + mg_rnd() * 11.0f) * bergs[b][3];
+      float gx = bergs[b][0] + cosf(ang) * rad;
+      float gz = bergs[b][2] + sinf(ang) * rad;
+      if (fabsf(gx) < 11.5f && gz < 118.0f) continue;
+      float gsc = (0.75f + 1.05f * mg_rnd()) * (b < 2 ? 1.05f : 1.25f);
+      geo_add_inst(MESH_BRASH_ICE, gx, -0.03f, WZ_ICE + gz,
+                   0.0f, mg_rnd() * MG_TAU, 0.0f, gsc, gsc * (0.78f + 0.38f * mg_rnd()), gsc, (uint32_t)(780 + b * 10 + k));
+    }
+  }
+  /* === [END OWNER: aurora-optics-designer] === */
   free(reef_H); free(abyss_H); free(magma_H); free(ice_fl_H);
+  /* === [OWNER: halocline-designer] === */
+  free(brine_H);
+  /* === [/OWNER: halocline-designer] === */
 }

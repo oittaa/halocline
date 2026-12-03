@@ -79,80 +79,133 @@ vec3 tVoronoi(vec2 uv, int per, uint seed) {
   return vec3(sqrt(d1), sqrt(d2) - sqrt(d1), cid);
 }
 
+/* === [OWNER: aurora-optics-designer] === */
+/* Tileable 2D Voronoi also returning local angle to nearest cell center for radial star-polyp septa! */
+vec4 tVoronoiAng(vec2 uv, int per, uint seed) {
+  vec2 p = uv * float(per);
+  ivec2 i = ivec2(floor(p));
+  vec2 f = fract(p);
+  float d1 = 8.0, d2 = 8.0, cid = 0.0;
+  vec2 bestR = vec2(1.0, 0.0);
+  for (int dy = -1; dy <= 1; dy++)
+  for (int dx = -1; dx <= 1; dx++) {
+    ivec2 o = ivec2(dx, dy);
+    vec2 r = vec2(o) + tHash2(i + o, per, seed) - f;
+    float d = dot(r, r);
+    if (d < d1) {
+      d2 = d1; d1 = d;
+      bestR = r;
+      cid = tHash(i + o, per, seed + 999u);
+    } else if (d < d2) {
+      d2 = d;
+    }
+  }
+  return vec4(sqrt(d1), sqrt(d2) - sqrt(d1), atan(bestR.y, abs(bestR.x) < 1e-6 ? 1e-6 : bestR.x), cid);
+}
+
 void evalMat(int layer, vec2 uv, out vec3 alb, out float ao, out float rough, out float aux, out float h) {
   alb = vec3(0.5);
   ao = 1.0; rough = 0.6; aux = 0.0; h = 0.5;
 
   if (layer == 0) {
-    /* LAYER 0: Rippled Coral Sand, Fine Aragonite Grains & Tiny Shell Shards */
-    float warp = tFbm(uv, 4, 4, 10u) * 0.14;
+    /* LAYER 0: Photorealistic Rippled Coral Sand, Cross-Ripples, Aragonite Micro-Glints & Shell Shards */
+    float warp = tFbm(uv, 4, 4, 10u) * 0.15;
     float ph = (uv.y * 10.0 + uv.x * 2.0 + warp * 8.0) * TAU;
-    /* Asymmetric wave-formed sand ripples (steeper lee slope) */
-    float rip = 0.5 + 0.42 * sin(ph + 0.38 * sin(ph));
-    float subRip = 0.5 + 0.5 * sin((uv.y * 32.0 - uv.x * 6.0 + warp * 18.0) * TAU);
-    float grain = tVal(uv, 256, 11u) * 0.55 + tVal(uv, 512, 12u) * 0.45;
+    /* Asymmetric wave-formed sand ripples (steeper lee face) + subtle secondary cross-current ripple */
+    float rip = 0.5 + 0.43 * sin(ph + 0.42 * sin(ph));
+    float crossRip = 0.5 + 0.5 * sin((uv.y * 22.0 - uv.x * 6.0 + warp * 12.0) * TAU);
+    float grain = tVal(uv, 256, 11u) * 0.52 + tVal(uv, 512, 12u) * 0.48;
     float micro = tVal(uv, 1024, 13u);
-    vec3 shells = tVoronoi(uv, 64, 14u);
-    float shellChip = smoothstep(0.16, 0.04, shells.x) * step(0.86, shells.z);
-    h = rip * 0.68 + subRip * 0.10 + grain * 0.14 + micro * 0.05 + shellChip * 0.08;
-    vec3 crestCol = vec3(0.92, 0.85, 0.68);
-    vec3 troughCol = vec3(0.68, 0.60, 0.44);
-    alb = mix(troughCol, crestCol, sat(rip * 0.85 + grain * 0.25));
-    alb = mix(alb, vec3(0.98, 0.95, 0.90), shellChip * 0.75);
-    alb *= 0.90 + 0.20 * micro;
-    ao = 0.72 + 0.28 * rip;
-    rough = mix(0.76, 0.42, shellChip + smoothstep(0.82, 0.98, micro) * 0.4);
-    aux = shellChip;
+    vec3 shells = tVoronoi(uv, 72, 14u);
+    float shellChip = smoothstep(0.17, 0.04, shells.x) * step(0.84, shells.z);
+    vec3 peb = tVoronoi(uv, 24, 15u);
+    float rubble = smoothstep(0.22, 0.08, peb.x) * step(0.90, peb.z) * (1.0 - rip * 0.65);
+    h = sat(rip * 0.66 + crossRip * 0.09 + grain * 0.13 + micro * 0.04 + shellChip * 0.07 + rubble * 0.11);
+    vec3 crestCol  = vec3(0.95, 0.88, 0.70);
+    vec3 troughCol = vec3(0.62, 0.54, 0.39);
+    alb = mix(troughCol, crestCol, sat(rip * 0.86 + grain * 0.24));
+    alb = mix(alb, vec3(0.76, 0.68, 0.58), rubble * 0.65);
+    alb = mix(alb, vec3(0.99, 0.96, 0.91), shellChip * 0.82);
+    alb *= 0.88 + 0.24 * micro;
+    ao = 0.64 + 0.36 * rip - rubble * 0.12;
+    float quartzSpark = smoothstep(0.85, 0.99, micro);
+    rough = mix(0.78, 0.32, sat(shellChip * 0.8 + quartzSpark * 0.55));
+    aux = sat(shellChip + quartzSpark * 0.6);
 
   } else if (layer == 1) {
-    /* LAYER 1: Porous Eroded Volcanic Reef Limestone & Crustose Coralline Algae */
-    vec2 wuv = uv + vec2(tFbm(uv, 6, 4, 20u), tFbm(uv + 0.37, 6, 4, 21u)) * 0.06;
-    float macro = tFbm(wuv, 6, 6, 22u);
-    float crag = tRidge(wuv, 10, 5, 23u);
-    vec3 pores = tVoronoi(uv, 96, 24u);
-    float pit = smoothstep(0.12, 0.34, pores.x);
-    vec3 crack = tVoronoi(wuv, 14, 25u);
-    float crev = smoothstep(0.015, 0.075, crack.y);
-    float fine = tFbm(uv, 128, 3, 26u);
-    h = (macro * 0.42 + crag * 0.34 + fine * 0.14) * (0.45 + 0.55 * crev) * (0.75 + 0.25 * pit);
-    float algae = smoothstep(0.46, 0.72, tFbm(uv, 5, 5, 27u));
-    float moss  = smoothstep(0.54, 0.78, tFbm(uv + 0.5, 8, 4, 28u)) * crev;
-    vec3 stone = mix(vec3(0.14, 0.13, 0.12), vec3(0.36, 0.33, 0.28), macro * 0.65 + fine * 0.35);
-    stone = mix(stone, vec3(0.48, 0.21, 0.30), algae * 0.62);
-    stone = mix(stone, vec3(0.17, 0.29, 0.13), moss * 0.55);
-    alb = stone * (0.55 + 0.45 * crev) * (0.82 + 0.18 * pit);
-    ao = (0.35 + 0.65 * crev) * (0.78 + 0.22 * pit);
-    rough = mix(0.84, 0.48, algae * 0.5 + (1.0 - crev) * 0.3);
-    aux = algae;
+    /* LAYER 1: Stratified Eroded Porous Volcanic Reef Limestone, Dissolution Pits & Crustose Coralline Algae
+     * (ZERO uniform Voronoi mud-crack grid! Clean layered geology for Acts 0, 1 & 4!) */
+    vec2 wuv = uv + vec2(tFbm(uv, 4, 4, 20u) - 0.5, tFbm(uv + 0.37, 4, 4, 21u) - 0.5) * 0.075;
+    /* Horizontal sedimentary/volcanic bedding strata (integer multiplier preserves seamless tiling!) */
+    float strata = tRidge(vec2(wuv.x, wuv.y * 3.0), 4, 5, 22u);
+    float ledges = 0.5 + 0.5 * sin((wuv.y * 8.0 + tFbm(wuv, 4, 3, 29u) * 1.45) * TAU);
+    float macro  = tFbm(wuv, 6, 5, 23u);
+    /* Organic porous karst dissolution pockmarks (two fine scales, no dark polygonal borders!) */
+    vec3 pit1 = tVoronoi(uv, 56, 24u);
+    vec3 pit2 = tVoronoi(uv, 136, 25u);
+    float pores = (0.68 + 0.32 * smoothstep(0.08, 0.34, pit1.x)) * (0.82 + 0.18 * smoothstep(0.06, 0.28, pit2.x));
+    /* Sparse localized hairline rock fractures (masked by patch fBM -> natural weathered rock, zero net!) */
+    float fPatch = smoothstep(0.56, 0.80, tFbm(uv, 3, 3, 26u));
+    float fissure = (1.0 - smoothstep(0.004, 0.024, abs(tFbm(wuv, 6, 4, 27u) - 0.5))) * fPatch;
+    float fine = tFbm(uv, 128, 3, 28u);
+    /* Subtle encrusted calcified barnacle/calcite micro-bumps */
+    float barnacle = smoothstep(0.15, 0.04, pit2.x) * step(0.87, pit2.z) * smoothstep(0.42, 0.68, macro);
+    h = sat((strata * 0.38 + ledges * 0.18 + macro * 0.28 + fine * 0.16) * pores * (1.0 - 0.52 * fissure) + barnacle * 0.09);
+
+    float algae = smoothstep(0.46, 0.72, tFbm(wuv, 5, 5, 211u));
+    float turf  = smoothstep(0.55, 0.80, tFbm(uv + 0.5, 8, 4, 212u)) * (1.0 - fissure);
+    vec3 darkStone = vec3(0.11, 0.11, 0.12);
+    vec3 warmStone = vec3(0.38, 0.34, 0.28);
+    vec3 stone = mix(darkStone, warmStone, sat(strata * 0.45 + macro * 0.40 + fine * 0.25));
+    /* Crustose pink-violet coralline algae plates + warm ochre limestone pockets */
+    stone = mix(stone, vec3(0.56, 0.20, 0.33), algae * 0.66);
+    stone = mix(stone, vec3(0.18, 0.30, 0.13), turf * 0.48);
+    stone = mix(stone, vec3(0.74, 0.70, 0.62), barnacle * 0.58);
+    alb = stone * (0.62 + 0.38 * pores) * (1.0 - 0.55 * fissure);
+    ao  = sat((0.40 + 0.60 * pores) * (0.58 + 0.42 * ledges) * (1.0 - 0.65 * fissure));
+    rough = mix(0.82, 0.36, sat(algae * 0.55 + barnacle * 0.35 + (1.0 - pores) * 0.25));
+    aux = sat(algae * 0.85 + barnacle * 0.45);
 
   } else if (layer == 2) {
-    /* LAYER 2: High-Contrast Microscopic Star-Shaped Coral Polyp Calices + Brain Coral Labyrinth */
-    vec3 v = tVoronoi(uv, 48, 30u);
+    /* LAYER 2: Microscopic 8-Septum Star Corallite Polyp Calices + Deep Meandroid Brain Coral Channels */
+    vec4 v  = tVoronoiAng(uv, 44, 30u);
     vec3 v2 = tVoronoi(uv, 144, 34u);
-    float rim = smoothstep(0.24, 0.44, v.x) * (1.0 - smoothstep(0.44, 0.62, v.x));
-    float cup = smoothstep(0.05, 0.34, v.x);
+    float septa = 0.5 + 0.5 * cos(8.0 * v.z + v.w * TAU);
+    float cup = smoothstep(0.06, 0.36, v.x);
+    float rim = smoothstep(0.24, 0.42, v.x) * (1.0 - smoothstep(0.42, 0.58, v.x));
+    float starTeeth = septa * smoothstep(0.08, 0.36, v.x) * (1.0 - smoothstep(0.36, 0.54, v.x));
     float micro = tFbm(uv, 128, 3, 31u);
-    vec2 buv = uv + vec2(tFbm(uv, 6, 4, 32u), tFbm(uv + 0.41, 6, 4, 33u)) * 0.11;
-    float lab = 0.5 + 0.5 * sin(buv.x * 20.0 * TAU + sin(buv.y * 20.0 * TAU) * 2.4);
-    lab = smoothstep(0.18, 0.82, lab);
-    h = sat(cup * 0.46 + rim * 0.36 + (1.0 - v2.x) * 0.12 + micro * 0.14);
-    alb = vec3(0.42 + 0.48 * cup + 0.24 * rim) * (0.86 + 0.24 * micro);
-    ao = 0.30 + 0.70 * cup;
-    rough = mix(0.72, 0.34, rim);
-    aux = lab;
+    /* Deeply domain-warped Diploria brain-coral gyri valleys with perpendicular septa ribbing */
+    vec2 buv = uv + vec2(tFbm(uv, 5, 4, 32u) - 0.5, tFbm(uv + 0.41, 5, 4, 33u) - 0.5) * 0.15;
+    float labWave = sin(buv.x * 18.0 * TAU + sin(buv.y * 18.0 * TAU) * 2.6);
+    float lab = smoothstep(-0.55, 0.65, labWave);
+    float fineSept = 0.5 + 0.5 * sin((buv.x + buv.y) * 96.0 * TAU);
+    h = sat(cup * 0.36 + rim * 0.30 + starTeeth * 0.20 + (1.0 - v2.x) * 0.10 + micro * 0.10);
+    alb = vec3(0.36 + 0.46 * cup + 0.26 * rim + 0.16 * starTeeth) * (0.86 + 0.24 * micro);
+    ao  = sat(0.24 + 0.76 * cup * (0.80 + 0.20 * starTeeth));
+    rough = mix(0.64, 0.20, sat(rim * 0.85 + starTeeth * 0.55));
+    aux = sat(lab * (0.86 + 0.14 * fineSept));
 
   } else if (layer == 3) {
-    /* LAYER 3: Giant Kelp (Macrocystis) Bullate Honeycomb Blisters & Venation */
-    vec2 wuv = uv + vec2(tFbm(uv, 8, 3, 40u), tFbm(uv + 0.2, 8, 3, 41u)) * 0.03;
-    float corr = 0.5 + 0.5 * sin((wuv.x * 22.0 + sin(wuv.y * 8.0 * TAU) * 0.45) * TAU);
-    vec3 cell = tVoronoi(wuv * vec2(1.0, 2.0), 36, 42u);
-    float rib = 0.5 + 0.5 * sin(uv.y * 6.0 * TAU);
+    /* LAYER 3: Giant Kelp (Macrocystis) Golden-Bronze Bullate Honeycomb Blisters, Midrib & Wet Mucilage Sheen */
+    vec2 wuv = uv + vec2(tFbm(uv, 6, 3, 40u) - 0.5, tFbm(uv + 0.2, 6, 3, 41u) - 0.5) * 0.04;
+    /* Herringbone corrugated bullate wrinkles + organic translucent honeycomb blisters */
+    float corr = 0.5 + 0.5 * sin((wuv.x * 20.0 + sin(wuv.y * 6.0 * TAU) * 0.55) * TAU);
+    float subCorr = 0.5 + 0.5 * sin((wuv.x * 44.0 - wuv.y * 10.0) * TAU);
+    vec3 cell = tVoronoi(vec2(wuv.x, wuv.y * 2.0), 32, 42u);
+    float blister = pow(sat(1.0 - cell.x * 1.15), 0.75);
+    float vein = 0.5 + 0.5 * sin(wuv.y * 8.0 * TAU);
     float fine = tFbm(uv, 128, 3, 43u);
-    h = corr * 0.38 + (1.0 - cell.x) * 0.34 + rib * 0.16 + fine * 0.12;
-    alb = mix(vec3(0.16, 0.20, 0.04), vec3(0.42, 0.44, 0.09), h * 0.75 + fine * 0.25);
-    ao = 0.65 + 0.35 * h;
-    rough = mix(0.32, 0.14, corr);
-    aux = sat(0.4 + 0.6 * (1.0 - cell.x));
+    h = sat(corr * 0.34 + blister * 0.36 + subCorr * 0.10 + vein * 0.12 + fine * 0.08);
+    /* Authentic Monterey Bay golden-amber / olive-bronze Macrocystis pigment (never flat neon green!) */
+    vec3 deepKelp = vec3(0.11, 0.14, 0.022);
+    vec3 goldKelp = vec3(0.46, 0.39, 0.065);
+    alb = mix(deepKelp, goldKelp, sat(h * 0.78 + fine * 0.22));
+    ao  = sat(0.54 + 0.46 * h);
+    rough = mix(0.26, 0.09, sat(blister * 0.65 + corr * 0.35));
+    /* Thin membrane transmission mask for glowing sunlit kelp veins */
+    aux = sat(0.28 + 0.72 * blister * (0.65 + 0.35 * corr));
+/* === [END OWNER: aurora-optics-designer] === */
 
   } else if (layer == 4) {
     /* LAYER 4: Fractured Abyssal Columnar Basalt & Glassy Obsidian Cleavage + Subtle Calcite Veins */
@@ -214,24 +267,31 @@ void evalMat(int layer, vec2 uv, out vec3 alb, out float ao, out float rough, ou
     aux = crackHeat;
 
   } else {
-    /* LAYER 7: Deep-Contrast Sculpted Glacial Ice Ablation Scallops, Sharp Cleavage Facets & Bubbles */
-    vec2 wuv = uv + vec2(tFbm(uv, 4, 4, 80u), tFbm(uv + 0.25, 4, 4, 81u)) * 0.075;
-    vec3 scal = tVoronoi(wuv, 8, 82u);
-    vec3 scal2 = tVoronoi(wuv, 20, 87u);
-    float dimple = pow(sat(scal.x), 1.25) * 0.68 + pow(sat(scal2.x), 1.3) * 0.32;
-    vec3 frac1 = tVoronoi(wuv, 14, 83u);
-    vec3 frac2 = tVoronoi(uv, 36, 84u);
-    float plane1 = 1.0 - smoothstep(0.003, 0.022, frac1.y);
-    float plane2 = 1.0 - smoothstep(0.003, 0.018, frac2.y);
-    vec3 bub = tVoronoi(uv, 112, 85u);
-    float bubble = smoothstep(0.22, 0.05, bub.x) * step(0.68, bub.z);
-    float snowGrain = tFbm(uv, 96, 4, 86u);
-    h = dimple * 0.62 + (1.0 - plane1) * 0.22 + snowGrain * 0.12 + bubble * 0.04;
-    float glint = sat(plane1 * 0.90 + plane2 * 0.50 + bubble * 0.55);
-    alb = mix(vec3(0.18, 0.56, 0.84), vec3(0.90, 0.97, 1.0), glint * 0.75 + snowGrain * 0.20);
-    ao = 0.46 + 0.54 * dimple;
-    rough = mix(0.05, 0.36, glint * 0.45 + snowGrain * 0.45);
+    /* === [OWNER: aurora-optics-designer] === */
+    /* LAYER 7: Conchoidal Glacial Ice Ablation Scallops, Razor Hairline Cleavage Webs & Trapped Air-Bubble Trails */
+    vec2 wuv = uv + vec2(tFbm(uv, 4, 4, 80u) - 0.5, tFbm(uv + 0.25, 4, 4, 81u) - 0.5) * 0.085;
+    /* Smooth concave melt-ablation hollows separated by crisp glassy ridges */
+    vec3 scal1 = tVoronoi(wuv, 7, 82u);
+    vec3 scal2 = tVoronoi(wuv, 18, 87u);
+    float dimple = pow(sat(scal1.x), 1.35) * 0.66 + pow(sat(scal2.x), 1.40) * 0.34;
+    /* Razor-thin crystalline internal stress-fracture hairline cleavage planes (NO chunky dark outlines!) */
+    vec3 frac1 = tVoronoi(wuv, 11, 83u);
+    vec3 frac2 = tVoronoi(uv, 28, 84u);
+    float hair1 = exp(-frac1.y * 135.0);
+    float hair2 = exp(-frac2.y * 110.0) * 0.65;
+    /* Fine diagonal crystal cleavage striations across facets */
+    float stria = 0.5 + 0.5 * sin((wuv.x * 16.0 + wuv.y * 10.0 + frac1.z * 6.0) * TAU);
+    /* Stretched entrained glacial air-bubble columns */
+    vec3 bub = tVoronoi(vec2(uv.x * 2.0, uv.y), 96, 85u);
+    float bubble = smoothstep(0.20, 0.04, bub.x) * step(0.72, bub.z);
+    float frost = tFbm(uv, 96, 4, 86u);
+    h = sat(dimple * 0.60 + (1.0 - hair1 * 0.55) * 0.20 + stria * 0.08 + frost * 0.09 + bubble * 0.03);
+    float glint = sat(hair1 * 0.95 + hair2 * 0.55 + bubble * 0.60 + smoothstep(0.68, 0.96, dimple) * 0.25);
+    alb = mix(vec3(0.14, 0.50, 0.82), vec3(0.92, 0.98, 1.0), sat(glint * 0.78 + frost * 0.16));
+    ao  = sat(0.42 + 0.58 * dimple * (0.85 + 0.15 * stria));
+    rough = mix(0.035, 0.30, sat(hair1 * 0.50 + frost * 0.42 + bubble * 0.25));
     aux = glint;
+    /* === [END OWNER: aurora-optics-designer] === */
   }
 }
 
