@@ -76,8 +76,11 @@ void main() {
   vec3 hY = clamp(rgb2ycocg(hist), cmin, cmax);
   vec3 clampedHist = max(ycocg2rgb(hY), vec3(0.0));
 
-  /* Dynamic organisms get rapid crisp response (alpha=0.82); static world enjoys buttery smooth TAA (0.14) */
-  float alpha = !inBounds ? 1.0 : (nearDyn ? 0.82 : 0.14);
+  /* Reject stale TAA history across the Act VI->VII ocean surface breach (y=0.0) so underwater blue NEVER smears onto open sky! */
+  bool crossingWater = (pc.time > 168.5) && ((ro.y * pro.y <= 0.0) || abs(ro.y) < 0.45);
+
+  /* Dynamic organisms & surface breach get rapid crisp response; static world enjoys buttery smooth TAA (0.14) */
+  float alpha = (!inBounds || crossingWater) ? 1.0 : (nearDyn ? 0.82 : 0.14);
   vec3 res = mix(clampedHist, cur.rgb, alpha);
   if (any(isnan(res)) || any(isinf(res))) res = cur.rgb;
 

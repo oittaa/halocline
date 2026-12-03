@@ -956,6 +956,7 @@ static void preload_all(void) {
     addrs[0] = g_blas[MESH_DYN_FISH].addr;
     addrs[1] = g_blas[MESH_DYN_MANTA].addr;
     addrs[2] = g_blas[MESH_DYN_CRYSTAL].addr;
+    addrs[3] = g_blas[MESH_DYN_NARWHAL].addr;
     memcpy((float *)g_sync_buf.map + SYNC_HDR_FLOATS + 32u, g_vent_mouths, sizeof g_vent_mouths);
   }
 

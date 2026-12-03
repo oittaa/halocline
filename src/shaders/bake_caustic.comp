@@ -49,24 +49,24 @@ void main() {
   vec2 uv = (vec2(id) + 0.5) / float(CAUST_SZ);
 
   if (pc.p2 < 0.5) {
-    /* Pass 0: Shoot 2x2 jittered sub-rays per texel across R, G, B refractive indices */
-    float t = pc.time * 0.85;
-    const vec3 iors = vec3(1.326, 1.334, 1.344); /* exaggerated slightly for gorgeous prismatic fringes */
+    /* Pass 0: Shoot 2x2 jittered sub-rays per texel across R, G, B refractive indices for razor-sharp chromatic webs! */
+    float t = pc.time * 0.95;
+    const vec3 iors = vec3(1.318, 1.334, 1.352); /* vivid prismatic RGB dispersion along focused liquid filaments! */
     for (int sy = 0; sy < 2; sy++)
     for (int sx = 0; sx < 2; sx++) {
       vec2 suv = uv + (vec2(sx, sy) - 0.25) / float(CAUST_SZ);
       vec3 w = tileWave(suv, t);
-      vec3 n = normalize(vec3(-w.x * 0.24, 1.0, -w.z * 0.24));
-      vec3 inc = normalize(vec3(0.22, -1.0, 0.14));
+      vec3 n = normalize(vec3(-w.x * 0.30, 1.0, -w.z * 0.30));
+      vec3 inc = normalize(vec3(0.24, -1.0, 0.16));
       for (int c = 0; c < 3; c++) {
         vec3 rf = refract(inc, n, 1.0 / iors[c]);
-        /* Project down 0.22 tile units to focal plane of sharpest caustics */
-        vec2 hit = suv + rf.xz / max(-rf.y, 0.25) * 0.20;
+        /* Project down to crisp focal plane of tight converging ocean caustics */
+        vec2 hit = suv + rf.xz / max(-rf.y, 0.25) * 0.22;
         splatPhoton(hit, uint(c), 64u);
       }
     }
   } else {
-    /* Pass 1: 3x3 Gaussian-weighted resolve into RGBA16F tileable caustic texture */
+    /* Pass 1: Crisp 3x3 resolve preserving razor-sharp bright liquid caustic filaments & deep dark wave troughs! */
     uint m = CAUST_SZ - 1u;
     vec3 sum = vec3(0.0);
     float wtot = 0.0;
@@ -74,16 +74,16 @@ void main() {
     for (int dx = -1; dx <= 1; dx++) {
       uint x = (uint(id.x + dx) + CAUST_SZ) & m;
       uint y = (uint(id.y + dy) + CAUST_SZ) & m;
-      float kw = (dx == 0 && dy == 0) ? 4.0 : ((dx == 0 || dy == 0) ? 2.0 : 1.0);
+      float kw = (dx == 0 && dy == 0) ? 6.0 : ((dx == 0 || dy == 0) ? 2.0 : 0.75);
       uint base = (y * CAUST_SZ + x) * 4u;
       vec3 v = vec3(caustAccum[base], caustAccum[base + 1u], caustAccum[base + 2u]) * (1.0 / 256.0);
       sum += v * kw;
       wtot += kw;
     }
     vec3 col = sum / wtot;
-    /* Crisp contrast curve preserving sharp bright caustic filaments & dark troughs */
-    col = pow(max(col, 0.0), vec3(1.18)) * 1.15;
-    float wh = tileWave(uv, pc.time * 0.85).y;
-    imageStore(imgCaustic, id, vec4(min(col, vec3(8.0)), wh));
+    /* High-contrast caustic filament curve: blazing bright dancing sun webs separated by deep quiet troughs */
+    col = pow(max(col - vec3(0.18), vec3(0.0)), vec3(1.42)) * 2.25;
+    float wh = tileWave(uv, pc.time * 0.95).y;
+    imageStore(imgCaustic, id, vec4(min(col, vec3(12.0)), wh));
   }
 }

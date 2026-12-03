@@ -20,6 +20,7 @@
 #define MAT_BRINE_CARBONATE 12
 #define MAT_GLACIAL_ICE     13
 #define MAT_ICE_CRYSTAL     14
+#define MAT_NARWHAL         15
 
 #define WZ_REEF  0.0
 #define WZ_ABYSS 1000.0
@@ -347,13 +348,14 @@ void getCamera(float t, out vec3 ro, out vec3 ta, out float fov, out float focDi
     focDist = 16.0;
     aper = 0.010;
   } else {
-    /* ACT VII EMERGENCE (168.75-180.0s): Burst out through Arctic surface -> Panoramic Glacial Fjord, Sunset Clouds & Aurora! */
+    /* ACT VII EMERGENCE (168.75-180.0s): Smooth swift breakthrough from open polynya -> Starry Aurora Borealis Arctic Fjord! */
     float u = sat((t - 168.75) / 11.25);
-    float z = mix(52.0, 76.0, sstep(0.0, 1.0, u));
-    float y = mix(-1.8, 7.8, sstep(0.0, 0.44, u)) + 2.4 * sstep(0.44, 1.0, u);
-    ro = vec3(iceCenterX(52.0) * (1.0 - u) + 2.4 * sin(u * 1.4), y, WZ_ICE + z);
-    ta = vec3(2.2 * cos(u * 1.1), mix(4.0, 17.5, sstep(0.10, 0.86, u)), WZ_ICE + z + 82.0);
-    fov = 54.0;
+    float z = mix(52.0, 78.0, sstep(0.0, 1.0, u));
+    /* Rise decisively through the wavy ocean surface by u=0.14 (~t=170.3s) -> 9.7 full seconds soaking in the Aurora Fjord! */
+    float y = mix(-1.8, 8.2, sstep(0.0, 0.34, u)) + 2.4 * sstep(0.34, 1.0, u);
+    ro = vec3(iceCenterX(52.0) * (1.0 - sstep(0.0, 0.55, u)) + 2.2 * sin(u * 1.3), y, WZ_ICE + z);
+    ta = vec3(1.8 * cos(u * 1.1), mix(3.2, 21.5, sstep(0.08, 0.85, u)), WZ_ICE + z + 82.0);
+    fov = 56.0;
     focDist = 68.0;
     aper = 0.004;
   }
