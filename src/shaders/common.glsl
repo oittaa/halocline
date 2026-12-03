@@ -57,7 +57,9 @@ layout(set = 0, binding = 5)  uniform accelerationStructureEXT uTLASStatic;
 layout(set = 0, binding = 6)  uniform accelerationStructureEXT uTLASDyn;
 
 struct GeoVert { vec4 p_ux; vec4 n_uy; vec4 col_mat; };
-layout(std430, set = 0, binding = 7)  readonly buffer BGeoVert  { GeoVert gVerts[]; };
+// === [OWNER: kelp-specialist + narwhal-specialist] ===
+layout(std430, set = 0, binding = 7)  buffer BGeoVert  { GeoVert gVerts[]; };
+// === [/OWNER: kelp-specialist + narwhal-specialist] ===
 layout(std430, set = 0, binding = 8)  readonly buffer BGeoIdx   { uint gIdx[]; };
 layout(std430, set = 0, binding = 9)  readonly buffer BMeshRng  { uvec4 gRange[]; };
 

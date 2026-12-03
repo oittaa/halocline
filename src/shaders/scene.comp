@@ -395,6 +395,26 @@ vec3 act2SiphPos(float lz, float t) {
 }
 /* === [/OWNER: halocline-designer] === */
 
+// === [OWNER: lava-specialist] ===
+/* Shared analytical Act 3 valley-floor lava river centerline, half-width & descending bed profile
+ * (EXACT match with lava_river_x / lava_river_w / lava_river_y in src/mesh_gen.h!) */
+float lavaRiverX(float z) {
+  float farBend = 6.5 * sstep(85.0, 165.0, z);
+  return 4.2 * sin(z * 0.068)
+       + 0.85 * sin(z * 0.145 + 0.60)
+       + 0.32 * cos(z * 0.270 - 0.40)
+       + farBend;
+}
+float lavaRiverW(float z) {
+  float wBase = 2.20 + 1.25 * sstep(12.0, 105.0, z);
+  float breathe = 0.30 * sin(z * 0.115 - 0.50) + 0.15 * cos(z * 0.230 + 1.10);
+  return wBase + breathe;
+}
+float lavaRiverY(float z) {
+  return -14.55 - 0.024 * (z + 10.0) - 4.20 * sstep(65.0, 165.0, z);
+}
+// === [/OWNER: lava-specialist] ===
+
 /* ---- Dynamic Point & Rift Lights ---- */
 vec3 evalDynamicLights(vec3 p, vec3 n, vec3 V, float rough, int act, float t) {
   vec3 acc = vec3(0.0);
@@ -454,24 +474,29 @@ vec3 evalDynamicLights(vec3 p, vec3 n, vec3 V, float rough, int act, float t) {
     }
     /* === [/OWNER: halocline-designer] === */
   } else if (act == 3) {
-    // === [OWNER: magma-cryo-designer] ===
-    /* Intense RT-shadowed molten lava fissure line light + 24 chimney throats (RT shadow on dominant mouth!) */
+    // === [OWNER: lava-specialist] ===
+    /* Intense RT-shadowed wide valley lava river ribbon light + 24 chimney throats (RT shadow on dominant mouth!) */
     float lz = p.z - WZ_MAGMA;
-    float cx = magmaCenterX(lz);
-    vec3 fpos = vec3(cx, -13.4, p.z);
+    float rx = lavaRiverX(lz);
+    float rw = lavaRiverW(lz);
+    float ry = lavaRiverY(lz) + 0.85;
+    float lx = clamp(p.x, rx - rw * 0.78, rx + rw * 0.78);
+    vec3 fpos = vec3(lx, ry, p.z);
     vec3 Lf = fpos - p;
-    float df2 = dot(Lf, Lf) + 2.5;
+    float df2 = dot(Lf, Lf) + 2.4;
     float df = sqrt(df2);
     Lf /= df;
     float ndlf = max(dot(n, Lf), 0.0);
     float fsh = 1.0;
-    if (df2 < 240.0 && ndlf > 0.06) {
+    if (df2 < 260.0 && ndlf > 0.06) {
       fsh = mix(0.14, 1.0, traceShadow(p + n * 0.08, Lf, 0.08, max(df - 0.6, 0.1)));
     }
-    float pulse = 1.0 + 0.24 * bass + 0.16 * kick;
+    float pulse = 1.0 + 0.22 * bass + 0.14 * kick;
     vec3 H = normalize(Lf + V);
-    float spec = pow(max(dot(n, H), 0.0), mix(96.0, 10.0, rough)) * (1.0 - rough) * 1.15;
-    acc += vec3(3.15, 0.72, 0.10) * pulse * (36.0 / (df2 + 4.0)) * ((ndlf * 0.92 + 0.08) + spec) * fsh;
+    float spec = pow(max(dot(n, H), 0.0), mix(96.0, 10.0, rough)) * (1.0 - rough) * 1.25;
+    float rivPow = 44.0 + 6.5 * max(rw - 2.2, 0.0);
+    acc += vec3(3.25, 0.76, 0.11) * pulse * (rivPow / (df2 + 3.6)) * ((ndlf * 0.92 + 0.08) + spec) * fsh;
+    // === [/OWNER: lava-specialist] ===
 
     /* Exact 24 hero chimney throat lights + selective 1-ray RT shadow on nearest dominant chimney orifice! */
     float bestScore = 0.0;
@@ -604,14 +629,42 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
   // === [OWNER: aurora-optics-designer] ===
   } else if (h.mat == MAT_CORAL_BRANCH || h.mat == MAT_CORAL_BRAIN) {
     /* Layer 2: 2K 8-Septum Star Corallite Polyp Calices & Brain Coral Channels + Wet Sheen & Warm Bio-Fluorescence */
+    float hs = hash11(float(h.seed) * 1.37);
+    float cDepth = max(-h.pos.y, 0.0);
+    // === [OWNER: kelp-specialist] ===
+    if (h.mat == MAT_CORAL_BRANCH && h.col.b > 0.85) {
+      /* Swaying Lacy Gorgonian Reef Sea-Fan: rest-locked UV polyp lace (ZERO texture swim when flexing!) */
+      float hFrac = sat(h.col.r);
+      float dFrac = sat(h.col.g);
+      vec2 sfUV = vec2(h.uv.x * 2.5, h.uv.y * 5.0);
+      float lod = clamp(log2(max(dist * 0.22, 1.0)), 0.0, 5.0);
+      vec4 sa = textureLod(uMatAlb, vec3(sfUV, 2.0), lod);
+      vec4 sn = textureLod(uMatNrm, vec3(sfUV, 2.0), lod);
+      vec3 fanPal = (hs < 0.28) ? vec3(0.95, 0.13, 0.17) :
+                    (hs < 0.56) ? vec3(0.99, 0.44, 0.08) :
+                    (hs < 0.80) ? vec3(0.84, 0.12, 0.48) : vec3(0.98, 0.24, 0.36);
+      /* Delicate raised pale-cream/gold gorgonian polyp buds studding lacy outer fan twigs */
+      float polyp = pow(max(0.5 + 0.5 * sin(h.uv.y * 42.0 + h.uv.x * TAU * 3.0), 1e-5), 8.0) * sstep(0.10, 0.45, hFrac);
+      float laceRib = 0.5 + 0.5 * sin(h.uv.x * TAU * 4.0);
+      vec3 woodyBase = fanPal * 0.42;
+      vec3 tipCol = mix(fanPal, vec3(1.0, 0.88, 0.64), polyp * 0.62 + dFrac * 0.18);
+      albedo = mix(woodyBase, tipCol, sstep(0.05, 0.55, hFrac)) * (0.68 + 0.52 * sa.rgb) * (0.88 + 0.18 * laceRib);
+      matAO = mix(0.45, 1.0, sa.a);
+      rough = mix(0.44, 0.24, sat(polyp * 0.60 + (1.0 - sn.b) * 0.40));
+      vec2 tn = (sn.rg * 2.0 - 1.0) * mix(0.75, 0.35, lod / 5.0);
+      vec3 tng = normalize(abs(h.norm.y) < 0.9 ? cross(h.norm, vec3(0,1,0)) : cross(h.norm, vec3(1,0,0)));
+      N = normalize(h.norm + tng * tn.x + cross(h.norm, tng) * tn.y);
+      sss = 1.25 * (0.35 + 0.65 * hFrac);
+      sssCol = mix(fanPal * 1.40, vec3(1.05, 0.72, 0.24), polyp * 0.45);
+      emissive = fanPal * (0.04 + 0.11 * hFrac + 0.10 * polyp) * exp(-cDepth * 0.055);
+    } else {
+    // === [/OWNER: kelp-specialist] ===
     float sc = (h.mat == MAT_CORAL_BRAIN) ? 0.62 : 0.95;
     sampleTriplanarPBR(h.pos, h.norm, 2.0, sc, dist, 1.12, pAlb, pAO, pNrm, pRgh, pAux);
-    float hs = hash11(float(h.seed) * 1.37);
     vec3 pal = (hs < 0.24) ? vec3(0.99, 0.25, 0.13) :
                (hs < 0.48) ? vec3(0.96, 0.14, 0.44) :
                (hs < 0.72) ? vec3(0.99, 0.56, 0.09) :
                (hs < 0.88) ? vec3(0.58, 0.26, 0.92) : vec3(0.16, 0.82, 0.72);
-    float cDepth = max(-h.pos.y, 0.0);
     if (h.mat == MAT_CORAL_BRAIN) {
       albedo = mix(vec3(0.16, 0.28, 0.10), vec3(0.96, 0.68, 0.18), pAux) * (0.64 + 0.46 * pAlb.r);
       N = normalize(mix(h.norm, pNrm, 0.94));
@@ -625,21 +678,98 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
       emissive = pal * (0.04 + 0.09 * tip) * exp(-cDepth * 0.055);
     }
     matAO = pAO; rough = pRgh * 0.56; sss = 0.78; sssCol = pal * 1.35;
+    // === [OWNER: kelp-specialist] ===
+    }
+    // === [/OWNER: kelp-specialist] ===
 
   } else if (h.mat == MAT_KELP_STALK || h.mat == MAT_KELP_BLADE) {
-    /* Layer 3: 2K Golden-Bronze Macrocystis Bullate Blisters, Wet Mucilage Sheen & Blazing Amber Backlight! */
-    vec2 kuv = (h.mat == MAT_KELP_BLADE) ? (h.uv * vec2(2.6, 1.35)) : (h.pos.xy * 0.55);
-    float lod = clamp(log2(max(dist * 0.45, 1.0)), 0.0, 7.5);
-    vec4 ka = textureLod(uMatAlb, vec3(kuv, 3.0), lod);
-    vec4 kn = textureLod(uMatNrm, vec3(kuv, 3.0), lod);
-    albedo = ka.rgb * vec3(1.14, 0.96, 0.56);
-    matAO = ka.a; rough = kn.b * 0.54;
-    vec2 tn = (kn.rg * 2.0 - 1.0) * 0.68;
-    vec3 tng = normalize(abs(h.norm.y) < 0.9 ? cross(h.norm, vec3(0,1,0)) : cross(h.norm, vec3(1,0,0)));
+    // === [OWNER: kelp-specialist] ===
+    /* Photoreal Giant Kelp (Macrocystis pyrifera): Corrugated Bullate Blades, Central Midrib & Branching Veins,
+     * Glowing Amber Pneumatocyst Gas Floats, Wet Mucilage Specular & Stained-Glass Golden-Olive-Emerald SSS! */
+    float lod = clamp(log2(max(dist * 0.22, 1.0)), 0.0, 4.5);
+    float nrmFade = mix(0.82, 0.38, lod / 4.5);
+    float instH = hash11(float(h.seed) * 1.31);
+    vec3 tng = normalize(abs(h.norm.y) < 0.9 ? cross(h.norm, vec3(0.0, 1.0, 0.0)) : cross(h.norm, vec3(1.0, 0.0, 0.0)));
     vec3 btg = cross(h.norm, tng);
-    N = normalize(h.norm + tng * tn.x + btg * tn.y);
-    sss = (h.mat == MAT_KELP_BLADE) ? 2.25 : 0.30;
-    sssCol = vec3(1.08, 0.74, 0.10) * (0.68 + 0.64 * kn.a);
+
+    if (h.mat == MAT_KELP_BLADE) {
+      float u = sat(h.uv.x);
+      float v = sat(h.uv.y);
+      float s = abs(v - 0.5) * 2.0;          /* 0 = exact central midrib, 1 = serrated undulating margin */
+      float sideSgn = (v >= 0.5) ? 1.0 : -1.0;
+      float tb = sat(h.col.r);               /* stalk height 0..1 */
+      float bSeed = sat(h.col.g);            /* per-blade natural pigment variation */
+
+      /* Mirrored herringbone UV so Layer 3 bullate corrugations & honeycomb blisters radiate outward from midrib! */
+      vec2 kuv = vec2(u * 2.5 - s * 0.48, s * 1.15);
+      vec4 ka = textureLod(uMatAlb, vec3(kuv, 3.0), lod);
+      vec4 kn = textureLod(uMatNrm, vec3(kuv, 3.0), lod);
+
+      /* Structural botanical anatomy: crisp tapering central midrib + curved branching lateral veins + sub-veins */
+      float midW = 0.078 * (1.0 - 0.54 * u) + 0.018;
+      float midR = s / midW;
+      float midrib = exp(-midR * midR);
+      float vCoord = u * 15.0 - pow(max(s, 1e-5), 0.82) * 3.4 + (ka.a - 0.5) * 0.36;
+      float latVein = pow(max(1.0 - abs(sin(vCoord * PI)), 1e-5), 10.0) * sstep(0.03, 0.16, s) * (1.0 - sstep(0.84, 1.0, s));
+      float subVein = pow(max(1.0 - abs(sin((u * 34.0 - s * 7.8 + ka.r * 1.1) * PI)), 1e-5), 7.0) * 0.42 * (1.0 - midrib);
+      float veinMask = sat(midrib + latVein * 0.76 + subVein * 0.34);
+
+      /* Authentic Monterey kelp palette: deep olive-emerald in lower cathedral -> rich golden-amber-bronze canopy! */
+      float warmth = sat(tb * 0.58 + bSeed * 0.32 + instH * 0.22);
+      vec3 pigmentTint = mix(vec3(0.72, 1.06, 0.48), vec3(1.28, 0.92, 0.36), warmth);
+      float baseStem = 0.55 + 0.45 * sstep(0.0, 0.14, u);
+      float marginThin = sstep(0.68, 0.99, s);
+      albedo = ka.rgb * pigmentTint * baseStem;
+      albedo = mix(albedo, vec3(0.038, 0.056, 0.010), veinMask * 0.64);
+      albedo = mix(albedo, albedo * vec3(1.24, 1.12, 0.75), marginThin * 0.35);
+
+      /* Deep sculpted bullate crease AO + silky wet mucilage micro-bump normal (LOD-filtered -> zero speckle!) */
+      matAO = mix(0.32, 1.0, ka.a) * (1.0 - 0.22 * latVein);
+      rough = mix(0.18, 0.34, kn.b) + 0.08 * midrib;
+      vec2 tn = (kn.rg * 2.0 - 1.0) * nrmFade;
+      /* Add crisp analytical midrib ridge slope + lateral vein bevel directly into shading normal */
+      float veinFade = nrmFade * (1.0 / 0.82);
+      float midSlope = -(s / max(midW, 0.01)) * midrib * sideSgn * 0.36 * veinFade;
+      float veinSlope = sin(vCoord * TAU) * latVein * 0.20 * veinFade;
+      N = normalize(h.norm + tng * (tn.x + midSlope) + btg * (tn.y + veinSlope));
+
+      /* Stained-glass backlit SSS: glowing golden-olive-emerald bullate pockets framed by dark silhouetted veins! */
+      float thinMembrane = (0.18 + 0.82 * kn.a) * (1.0 - 0.78 * midrib) * (1.0 - 0.55 * latVein) * (0.86 + 0.30 * marginThin);
+      vec3 sssTint = mix(vec3(0.48, 0.78, 0.07), vec3(1.22, 0.70, 0.05), warmth);
+      sss = 1.28 * thinMembrane;
+      sssCol = sssTint * (0.64 + 0.56 * ka.a);
+    } else if (h.col.b > 0.5) {
+      /* Iconic Pear-Shaped Gas-Filled Pneumatocyst Float at Blade Base: glossy warm translucent honey-amber pearl! */
+      vec2 puv = vec2(h.uv.x * 2.0, h.uv.y * 2.0);
+      vec4 ka = textureLod(uMatAlb, vec3(puv, 3.0), lod);
+      vec4 kn = textureLod(uMatNrm, vec3(puv, 3.0), lod);
+      float belly = sin(sat(h.uv.y) * PI);
+      vec3 stemCol = vec3(0.09, 0.12, 0.018);
+      vec3 amberCol = vec3(0.46, 0.30, 0.032) * (0.82 + 0.34 * ka.g);
+      albedo = mix(stemCol, amberCol, sstep(0.16, 0.86, belly));
+      matAO = 0.62 + 0.38 * ka.a;
+      rough = 0.16;
+      vec2 tn = (kn.rg * 2.0 - 1.0) * (0.34 * nrmFade);
+      N = normalize(h.norm + tng * tn.x + btg * tn.y);
+      sss = 1.48 * (0.42 + 0.58 * belly);
+      sssCol = vec3(1.16, 0.60, 0.04);
+      float pFres = pow(max(1.0 - sat(dot(N, V)), 1e-5), 2.8);
+      emissive = vec3(0.18, 0.095, 0.008) * pFres * belly * exp(-max(-h.pos.y, 0.0) * 0.06);
+    } else {
+      /* Fibrous Vascular Kelp Stipe & Bolted Holdfast: rest-locked cylindrical UVs (ZERO texture swimming!) */
+      vec2 suv = vec2(h.uv.x * 2.0, h.uv.y * 16.0);
+      vec4 ka = textureLod(uMatAlb, vec3(suv, 3.0), lod);
+      vec4 kn = textureLod(uMatNrm, vec3(suv, 3.0), lod);
+      float fib = 0.5 + 0.5 * sin(h.uv.x * TAU * 7.0 + h.uv.y * 18.0);
+      albedo = mix(vec3(0.055, 0.078, 0.015), vec3(0.20, 0.21, 0.032), ka.g * 0.65 + fib * 0.35);
+      matAO = 0.45 + 0.55 * ka.a;
+      rough = mix(0.22, 0.38, kn.b);
+      vec2 tn = (kn.rg * 2.0 - 1.0) * (0.62 * nrmFade);
+      N = normalize(h.norm + tng * tn.x + btg * tn.y);
+      sss = 0.36;
+      sssCol = vec3(0.76, 0.48, 0.05);
+    }
+    // === [/OWNER: kelp-specialist] ===
   // === [END OWNER: aurora-optics-designer] ===
 
   } else if (h.mat == MAT_FISH_SILVER) {
@@ -793,51 +923,126 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
     // === [/OWNER: magma-cryo-designer] ===
 
   } else if (h.mat == MAT_MAGMA_CRUST) {
-    // === [OWNER: magma-cryo-designer] ===
-    /* Layer 6: Advected Multi-Temperature Convective Lava, Mirror-Wet Obsidian Rafts & Terrain-Conformed Basalt Lava-Falls! */
-    if (h.col.r > 0.5) {
-      /* Terrain-Conformed Molten Basalt Lava-Fall Chute: dark glossy obsidian levees framing braided crimson->orange->gold flow! */
-      vec2 fuv = vec2(h.uv.x * 2.4, h.uv.y * 4.2 - t * 0.46);
-      vec4 fn1 = textureLod(uNoise3D, vec3(fuv, t * 0.04), 0.0);
-      vec4 fn2 = textureLod(uNoise3D, vec3(fuv * 2.8 + vec2(0.35, -t * 0.30), 0.42), 0.0);
-      float edge = abs(h.uv.x - 0.5) * 2.0;
-      float ends = smoothstep(0.02, 0.16, h.uv.y) * smoothstep(1.0, 0.84, h.uv.y);
-      /* Wide dark cooled basalt chute banks on outer 45% + ropy cooling obsidian islands inside flow! */
-      float levee = smoothstep(0.42, 0.72, edge + (fn1.r - 0.5) * 0.22);
-      float crust = smoothstep(0.32, 0.72, fn1.r * 0.65 + fn2.b * 0.35);
-      float braid = pow(max(1.0 - abs(fn2.g * 2.0 - 1.0), 1e-4), 1.6);
-      float flowRibbon = sat((1.0 - levee) * ends * (0.28 + 0.58 * braid * (1.0 - 0.55 * crust) + 0.26 * fn1.g));
-      albedo = mix(vec3(0.022, 0.022, 0.028), vec3(0.075, 0.055, 0.048), fn1.r);
-      rough = mix(0.11, 0.34, levee * 0.7 + crust * 0.3);
-      matAO = mix(0.90, 0.48, levee);
+    // === [OWNER: lava-specialist] ===
+    /* Cohesive Act 3 Volcanic Lava System (Cinema Kilauea Obsidian / Crimson / Tangerine / Selective Gold Veins!):
+     *   1. Main Valley-Floor Molten Lava River (h.col.r > 0.70 && h.col.g > 0.70):
+     *      Dual-speed parabolic downstream advection (+Z into the deep!), bold dark cracked pahoehoe rafts & far-abyss fade!
+     *   2. Connected Side-Wall Tributary Flows (h.col.r > 0.70 && h.col.g < 0.50):
+     *      Dark obsidian levees & ropy cooling crust ribbons matching river palette seamlessly across shoreline entry!
+     *   3. Canyon Basalt Terrain & Vent Hoods (h.col.r < 0.35):
+     *      Wet glossy dark pillow-basalt; glowing shoreline cracks strictly confined < 1.85m from bank (ZERO under plants!) */
+    if (h.col.r > 0.70 && h.col.g > 0.70) {
+      /* ---- 1. MONUMENTAL VALLEY-FLOOR LAVA RIVER (flowing strongly downstream away from camera +Z!) ---- */
+      float lz = h.pos.z - WZ_MAGMA;
+      float farAbyss = 1.0 - sstep(112.0, 164.0, lz);
+      float lat = (h.uv.x - 0.5) * 2.0;
+      float edge = abs(lat);
+      float rFrac = sat(edge / 0.75);
+      float conf = sat(h.col.b);
+
+      /* Dual-speed parabolic channel flow: blazing liquid core (+2.75 m/s) overtaking slower drifting crust rafts (+1.35 m/s)! */
+      float bowFast = rFrac * rFrac * 2.85;
+      float bowSlow = rFrac * rFrac * 2.15;
+      vec2 uvFast = vec2(lat * 1.45, (h.uv.y - t * 2.75 + bowFast) * 0.155);
+      vec2 uvRaft = vec2(lat * 1.25, (h.uv.y - t * 1.35 + bowSlow) * 0.210);
+
+      vec4 nW    = textureLod(uNoise3D, vec3(uvFast.x * 0.85, uvFast.y * 0.55, t * 0.040), 0.0);
+      vec2 warp  = (nW.rg - 0.5) * 0.54;
+      vec4 nCore = textureLod(uNoise3D, vec3((uvFast + warp) * vec2(1.45, 0.92), 0.25 + t * 0.055), 0.0);
+      vec4 nRaft = textureLod(uNoise3D, vec3((uvRaft + warp * 0.55) * vec2(1.20, 0.88), 0.61), 0.0);
+      vec4 nFine = textureLod(uNoise3D, vec3((uvFast * 2.95 + warp), 0.83 - t * 0.045), 0.0);
+
+      /* Organic ragged dark basalt shoreline — opens completely into a molten confluence cove where each tributary enters! */
+      float bankEdge = mix(0.75, 1.08, conf) + (nRaft.g - 0.5) * 0.085;
+      float bankMask = smoothstep(bankEdge - 0.07, bankEdge + 0.06, edge);
+      float rFracEff = rFrac * (1.0 - 0.72 * conf);
+
+      /* Bold drifting dark glossy obsidian pahoehoe crust islands (~45% center -> ~80% toward cooling banks; open at confluences!) */
+      float raftNoise  = nRaft.r * 0.64 + nFine.b * 0.36;
+      float raftThresh = mix(0.45, 0.23, pow(max(rFracEff, 1e-4), 1.12)) + 0.08 * conf;
+      float raft       = smoothstep(raftThresh, raftThresh + 0.16, raftNoise) * (1.0 - bankMask);
+      float raftCrack  = pow(max(1.0 - abs(nFine.r * 2.0 - 1.0), 1e-4), 4.2);
+      raft *= (1.0 - 0.72 * raftCrack);
+
+      /* Braided fiery crimson-tangerine molten channels + selective narrow golden core shear veins */
+      float streak1 = pow(max(1.0 - abs(nCore.r * 2.0 - 1.0), 1e-4), 2.15);
+      float streak2 = pow(max(1.0 - abs(nFine.g * 2.0 - 1.0), 1e-4), 2.65);
+      float centerHot = 1.0 - 0.50 * pow(max(rFracEff, 1e-4), 1.45);
+      float molten = sat((1.0 - bankMask) * ((1.0 - 0.90 * raft) * (0.28 * centerHot + 0.48 * streak1 + 0.28 * streak2 + 0.18 * conf) + 0.18 * raftCrack));
+      /* Delicate glowing ruby hairline fissures right along the cooling inner bank lip */
+      float bankCrack = (1.0 - smoothstep(bankEdge, bankEdge + 0.12, edge)) * bankMask * streak2 * 0.30;
+      molten = sat(molten + bankCrack) * farAbyss;
+
+      albedo = mix(vec3(0.014, 0.014, 0.019), vec3(0.058, 0.044, 0.040), nRaft.r * 0.58 + bankMask * 0.42);
+      rough  = mix(0.08, 0.30, bankMask * 0.62 + raft * 0.38);
+      matAO  = mix(0.95, 0.44, bankMask * 0.72 + raft * 0.28);
+
+      /* Parabolic ropy pahoehoe surface folds & viscous liquid specular micro-relief */
+      float rope = sin((h.uv.y - t * 1.35 + bowSlow) * 3.1 + nRaft.r * 4.8);
+      vec3 tng = normalize(abs(h.norm.y) < 0.9 ? cross(h.norm, vec3(0, 1, 0)) : cross(h.norm, vec3(1, 0, 0)));
+      vec3 btg = cross(h.norm, tng);
+      N = normalize(h.norm + (tng * ((nFine.r - 0.5) * 0.44 + rope * 0.18 * (raft + bankMask * 0.55))
+                            + btg * ((nFine.g - 0.5) * 0.44 + (nCore.b - 0.5) * 0.26)));
+
+      float pulse = 0.94 + 0.14 * syncVal(3u, t) + 0.08 * syncVal(0u, t);
+      /* Calibrated Kilauea ruby-crimson (1100K) -> molten tangerine (1620K) -> selective gold shear cores (2080K)! */
+      float heatK = 900.0 + 1140.0 * pow(max(molten, 1e-4), 1.22) * pulse;
+      emissive = blackbody(heatK) * sstep(0.14, 0.58, molten) * 0.96;
+
+    } else if (h.col.r > 0.70) {
+      /* ---- 2. CONNECTED SIDE-WALL TRIBUTARY LAVA FLOWS (1:1 Kilauea crimson/tangerine/gold/obsidian match w/ main river!) ---- */
+      float lat = (h.uv.x - 0.5) * 2.0;
+      float edge = abs(lat);
+      float cFrac = sat(edge / 0.64);
+      float inRiv = sat(h.col.b);
+
+      float bow = cFrac * cFrac * 1.50;
+      vec2 fuv  = vec2(lat * 1.15, (h.uv.y - t * 2.35 + bow) * 0.23);
+      vec4 fn1  = textureLod(uNoise3D, vec3(fuv, t * 0.045), 0.0);
+      vec2 fw   = (fn1.rg - 0.5) * 0.44;
+      vec4 fn2  = textureLod(uNoise3D, vec3((fuv + fw) * 2.30 + vec2(0.31, -t * 0.12), 0.42), 0.0);
+
+      /* Smooth pointed emergence from rocky fissure hood; 1:1 Kilauea crimson/tangerine/gold veins + dark pahoehoe crust! */
+      float srcFade = smoothstep(0.0, 1.35, h.uv.y);
+      float leveeEdge = mix(0.64, 0.88, inRiv);
+      float levee = smoothstep(leveeEdge - 0.11, leveeEdge + 0.09, edge + (fn1.r - 0.5) * 0.14);
+      float braid = pow(max(1.0 - abs(fn2.g * 2.0 - 1.0), 1e-4), 1.95);
+      float fineVein = pow(max(1.0 - abs(fn2.r * 2.0 - 1.0), 1e-4), 2.55);
+      float crustThresh = mix(0.44, 0.30, pow(max(cFrac, 1e-4), 1.15)) + 0.08 * inRiv;
+      float crust = smoothstep(crustThresh, crustThresh + 0.20, fn1.r * 0.60 + fn2.b * 0.40) * (1.0 - 0.72 * fineVein);
+      float centerCore = 1.0 - 0.48 * pow(max(cFrac, 1e-4), 1.40);
+      float flowRibbon = sat((1.0 - levee) * srcFade * ((1.0 - 0.82 * crust) * (0.30 * centerCore + 0.45 * braid + 0.25 * fineVein + 0.14 * inRiv) + 0.18 * fineVein));
+
+      albedo = mix(vec3(0.015, 0.015, 0.020), vec3(0.060, 0.046, 0.040), fn1.r * 0.58 + levee * 0.42);
+      rough  = mix(0.08, 0.30, levee * 0.65 + crust * 0.35);
+      matAO  = mix(0.94, 0.44, levee * 0.72 + crust * 0.28);
       vec3 tng = normalize(abs(h.norm.y) < 0.9 ? cross(h.norm, vec3(0, 1, 0)) : cross(h.norm, vec3(1, 0, 0)));
       N = normalize(h.norm + (tng * (fn2.r - 0.5) + cross(h.norm, tng) * (fn2.g - 0.5)) * 0.46);
-      float pulse = 0.90 + 0.20 * syncVal(3u, t) + 0.14 * syncVal(0u, t);
-      /* Authentic volcanic crimson (1050K) -> molten tangerine (1550K) -> narrow gold inner filament (1980K) */
-      float heatK = 900.0 + 1080.0 * pow(max(flowRibbon, 1e-4), 1.32) * pulse;
-      emissive = blackbody(heatK) * sstep(0.20, 0.62, flowRibbon) * 0.92;
+
+      float pulse = 0.94 + 0.14 * syncVal(3u, t) + 0.08 * syncVal(0u, t);
+      /* Exact same Kilauea blackbody curve as main river -> seamless fiery orange-crimson & selective gold filaments! */
+      float heatK = 900.0 + 1140.0 * pow(max(flowRibbon, 1e-4), 1.22) * pulse;
+      emissive = blackbody(heatK) * sstep(0.14, 0.56, flowRibbon) * 0.94;
+
     } else {
+      /* ---- 3. CANYON BASALT TERRAIN & FISSURE VENT HOODS (wet pillow-basalt; glowing cracks strictly < 1.85m from bank!) ---- */
       sampleTriplanarPBR(h.pos, h.norm, 6.0, 0.11, dist, 0.96, pAlb, pAO, pNrm, pRgh, pAux);
       float lz = h.pos.z - WZ_MAGMA;
-      float d = abs(h.pos.x - magmaCenterX(lz));
-      vec3 flowP = h.pos - vec3(0.0, 0.0, t * 0.18);
-      vec4 n3 = textureLod(uNoise3D, flowP * 0.12, 0.0);
-      vec4 n3b = textureLod(uNoise3D, flowP * 0.26 + vec3(0.0, t * 0.05, 0.0), 0.0);
-      float mainRiver = 1.0 - sstep(0.5, 3.8 + n3.r * 2.4, d);
-      float riftProx  = 1.0 - sstep(2.4, 15.5, d);
-      float crustSkin = sstep(0.24, 0.64, 1.0 - pAux + (n3b.r - 0.5) * 0.22) * mainRiver;
-      float shearCore = pow(max(pAux, 1e-4), 1.48) * (0.04 + 0.96 * riftProx);
-      float molten = sat(mainRiver * (1.0 - 0.74 * crustSkin) * (0.72 + 0.38 * n3b.g) + shearCore * 0.92);
-      albedo = pAlb * 0.72;
+      float dBank = abs(h.pos.x - lavaRiverX(lz)) - lavaRiverW(lz);
+      float farAbyss = 1.0 - sstep(115.0, 165.0, lz);
+      float shoreSeep = (1.0 - sstep(-0.2, 1.80, dBank)) * farAbyss;
+      float molten = sat(pow(max(pAux, 1e-4), 1.70) * shoreSeep * 0.78);
+      albedo = pAlb * 0.74;
       matAO = pAO;
       N = pNrm;
-      rough = mix(0.09, 0.34, pRgh) * mix(1.0, 1.45, molten);
-      float pulse = 0.88 + 0.22 * syncVal(3u, t) + 0.14 * syncVal(0u, t);
-      /* Rich Kilauea ruby-crimson -> molten orange -> selective golden shear cores (zero flat neon-yellow clipping!) */
-      float heatK = 900.0 + 1180.0 * pow(max(molten, 1e-4), 1.30) * pulse;
-      emissive = blackbody(heatK) * sstep(0.18, 0.64, molten) * 0.86;
+      rough = mix(0.09, 0.34, pRgh) * mix(1.0, 1.35, molten);
+      if (molten > 0.14) {
+        float pulse = 0.92 + 0.14 * syncVal(3u, t) + 0.08 * syncVal(0u, t);
+        float heatK = 890.0 + 1020.0 * pow(max(molten, 1e-4), 1.28) * pulse;
+        emissive = blackbody(heatK) * sstep(0.18, 0.62, molten) * 0.78;
+      }
     }
-    // === [/OWNER: magma-cryo-designer] ===
+    // === [/OWNER: lava-specialist] ===
 
   } else if (h.mat == MAT_BRINE_CARBONATE) {
     /* === [OWNER: halocline-designer] === */
@@ -942,35 +1147,146 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
       emissive = mix(vec3(0.55, 0.90, 1.0), vec3(1.0, 0.96, 0.92), glint) * (0.28 + glint * 3.5);
     }
   } else if (h.mat == MAT_NARWHAL) {
-    // === [OWNER: magma-cryo-designer] ===
-    /* Arctic Narwhal (Monodon monoceros): dappled slate-charcoal & silver-cream skin, wet sheen & spiraled golden-ivory tusk! */
-    if (h.uv.y < -1.5) {
-      /* Helical spiraled golden-ivory tusk with warm enamel sheen, dark spiral groove AO & golden glint */
-      float groove = 0.5 + 0.5 * sin(h.uv.x * 42.0);
-      albedo = mix(vec3(0.58, 0.50, 0.36), vec3(0.98, 0.93, 0.78), groove);
-      rough = mix(0.24, 0.11, groove); metal = 0.12;
-      float tRim = pow(1.0 - sat(dot(N, V)), 3.2);
-      emissive = vec3(0.26, 0.22, 0.14) * tRim;
+    // === [OWNER: narwhal-specialist] ===
+    /* Photoreal Arctic Narwhal (Monodon monoceros): rest-pose locked leopard-mottled charcoal & cream skin,
+     * healed ice-scrape scars, micro-skin bump, wet blubber Fresnel, thin-margin turquoise SSS, wet glossy eyes & helical ivory tusk! */
+    vec3 rp = h.col; /* exact rest-pose 3D local coordinates -> ZERO UV seams & ZERO texture swimming while flexing! */
+    vec3 idOff = vec3(float(h.seed) * 0.37, float(h.seed) * 0.71, float(h.seed) * 0.19);
+    float fresN = pow(max(1.0 - sat(dot(N, V)), 1e-5), 3.2);
+
+    if (h.uv.y < -2.5) {
+      /* Glossy dark wet Arctic whale eye cornea with deep obsidian pupil, dark umber iris & crisp zenith catchlight */
+      float rEye = sat(h.uv.x);
+      vec3 pupilCol = vec3(0.004, 0.006, 0.010);
+      vec3 irisCol  = vec3(0.048, 0.034, 0.022);
+      vec3 lidCol   = vec3(0.024, 0.036, 0.052);
+      albedo = mix(pupilCol, irisCol, sstep(0.38, 0.62, rEye));
+      albedo = mix(albedo, lidCol, sstep(0.76, 0.98, rEye));
+      rough = mix(0.018, 0.22, sstep(0.74, 0.98, rEye));
+      metal = 0.06;
+      float catchL = pow(max(dot(reflect(-V, N), sunDir), 0.0), 140.0);
+      emissive = vec3(0.55, 0.85, 1.0) * catchL * 1.15 * (1.0 - sstep(0.65, 0.92, rEye));
+    } else if (h.uv.y < -1.5) {
+      /* Left-handed spirally-grooved aged ivory tusk: dark recessed helical grooves, olive-brown base biofilm & gleaming polished tip! */
+      float ft = sat(h.uv.x);
+      float bowY = -0.052 + 0.024 * sin(ft * PI) - 0.012 * ft;
+      vec2 tRad = vec2(rp.x + 0.052, rp.y - bowY);
+      float tAng = (dot(tRad, tRad) > 1e-10) ? atan(tRad.y, tRad.x) : 0.0;
+      float sp = 0.5 + 0.5 * sin(tAng * 4.0 + ft * 48.0);
+      float tipWear = sstep(0.70, 0.98, ft);
+      float groove = pow(max(1.0 - sp, 0.0), 1.85) * (1.0 - 0.74 * tipWear) * sstep(0.01, 0.09, ft);
+      vec4 tN = textureLod(uNoise3D, rp * 2.8 + idOff, 0.0);
+      vec3 ivoryRidge = mix(vec3(0.88, 0.83, 0.69), vec3(0.99, 0.96, 0.89), tipWear) * (0.92 + 0.14 * tN.r);
+      vec3 grooveCol  = vec3(0.19, 0.16, 0.11);
+      albedo = mix(ivoryRidge, grooveCol, groove * 0.86);
+      /* Subtle greenish-brown Arctic diatom/algae patina concentrated in basal grooves near lip emergence */
+      float algae = (1.0 - sstep(0.02, 0.34, ft)) * (0.32 + 0.68 * groove) * (0.55 + 0.45 * tN.g);
+      albedo = mix(albedo, vec3(0.16, 0.23, 0.12), algae * 0.74);
+      rough = mix(0.15, 0.42, groove) * mix(1.0, 0.44, tipWear);
+      metal = 0.06;
+      matAO = mix(1.0, 0.48, groove);
+      emissive = vec3(0.24, 0.21, 0.14) * fresN * (0.45 + 0.55 * tipWear);
     } else {
-      vec4 mN = textureLod(uNoise3D, h.pos * 1.45 + vec3(float(h.seed) * 0.4), 0.0);
-      vec4 mF = textureLod(uNoise3D, h.pos * 4.2, 0.0);
-      float ang = h.uv.y * TAU;
-      float sa = sin(ang), ca = cos(ang);
-      float dorsal = sstep(-0.15, 0.55, sa);
-      float dapple = sstep(0.38, 0.72, mN.r * 0.65 + mF.g * 0.35);
-      vec3 darkS = vec3(0.055, 0.095, 0.16);
-      vec3 paleS = vec3(0.80, 0.86, 0.90);
-      albedo = mix(paleS, darkS, dorsal * (0.35 + 0.65 * dapple));
-      albedo = mix(albedo, darkS * 0.78, sstep(0.62, 0.82, mN.b) * (1.0 - dorsal) * 0.48);
-      /* Subtle wet blubber clearcoat rim catching Arctic turquoise zenith light */
-      float nRim = pow(1.0 - sat(dot(N, V)), 3.4);
-      emissive = vec3(0.05, 0.24, 0.42) * nRim * (0.4 + 0.6 * max(N.y, 0.0));
-      /* Glossy dark Arctic whale eye near head (u ~ 0.13) */
-      float dEye = length(vec2((h.uv.x - 0.13) * 1.8, (sa + 0.05) * 0.5));
-      float eye = sstep(0.045, 0.025, dEye) * sstep(0.4, 0.7, abs(ca));
-      albedo = mix(albedo, vec3(0.01, 0.015, 0.02), eye);
-      rough = mix(0.15, 0.04, eye);
+      /* Region-aware dorsal weight, dark outer border & gentle thin-margin SSS mask */
+      bool isTorso = (h.uv.y <= 1.25);
+      bool isFluke = (h.uv.y >= 2.75);
+      float dorsal, edgeDark = 0.0, thinMargin = 0.0, mouthMask = 0.0;
+      if (isFluke) {
+        /* Compact convex butterfly tail flukes: deep charcoal-slate dorsal & borders w/ subtle inner mottling (ZERO neon cyan glow!) */
+        float fSpan = sat(h.uv.x);
+        float fFace = sat(h.uv.y - 3.0);
+        float rimF  = 1.0 - abs(fFace * 2.0 - 1.0);
+        float trailRim = sstep(-2.62, -2.92, rp.z);
+        dorsal = mix(0.42, 0.92, fFace);
+        edgeDark = sat(0.32 + sstep(0.45, 0.94, fSpan) * 0.65 + trailRim * 0.55 + rimF * 0.35);
+        thinMargin = sat(sstep(0.62, 0.98, fSpan) * 0.55 + trailRim * 0.55) * (0.35 + 0.65 * rimF);
+      } else if (h.uv.y > 1.25) {
+        /* Broad upturned crescent pectoral flippers: dark slate mottled dorsal face & dark upturned tips */
+        float fSpan = sat(h.uv.x);
+        float fFace = sat(h.uv.y - 1.5);
+        float rimF  = 1.0 - abs(fFace * 2.0 - 1.0);
+        dorsal = mix(0.32, 0.88, fFace);
+        edgeDark = sat(0.20 + sstep(0.44, 0.94, fSpan) * (0.68 + 0.32 * fFace) + rimF * 0.34 * sstep(0.22, 0.85, fSpan));
+        thinMargin = sstep(0.55, 0.97, fSpan) * (0.35 + 0.65 * rimF);
+      } else {
+        /* Sculpted torso, silky bulbous melon, scalloped dorsal ridge & muscular peduncle */
+        float sBody = sat(h.uv.x);
+        dorsal = sat(h.uv.y);
+        float melonCap = (1.0 - sstep(0.03, 0.16, sBody)) * sstep(0.42, 0.80, dorsal) * 0.45;
+        float ridgeDark = sstep(0.40, 0.50, sBody) * (1.0 - sstep(0.76, 0.88, sBody)) * sstep(0.84, 0.97, dorsal) * 0.56;
+        edgeDark = sat(melonCap + ridgeDark);
+        float mEnv = sstep(0.012, 0.032, sBody) * (1.0 - sstep(0.078, 0.114, sBody));
+        float mTarget = 0.33 + 0.07 * sat((sBody - 0.02) / 0.08);
+        float md = (dorsal - mTarget) / 0.028;
+        mouthMask = exp(-md * md) * mEnv;
+      }
+
+      /* Multi-scale 3D skin-locked leopard mottling (100% ISOTROPIC on flukes/flippers -> ZERO zebra stretching!) */
+      vec3 spCoord = isTorso ? (rp * vec3(1.16, 1.14, 0.78)) : (rp * 1.25);
+      vec4 nWarp  = textureLod(uNoise3D, spCoord * 0.28 + idOff, 0.0);
+      vec3 rpW    = spCoord + (nWarp.rgb - 0.5) * 0.24;
+      vec4 nMacro = textureLod(uNoise3D, rpW * 0.38 + idOff * 1.3, 0.0);
+      vec4 nSpot  = textureLod(uNoise3D, rpW * 0.92 + idOff * 2.1, 0.0);
+      vec4 nFine  = textureLod(uNoise3D, rpW * 2.05 + idOff * 3.4, 0.0);
+      vec4 nPore  = textureLod(uNoise3D, rp * 4.8 + idOff, 0.0);
+
+      /* High-contrast crisp leopard spots: spots stay DARK charcoal on side flanks while density tapers toward creamy belly! */
+      float spotField = nSpot.g * 0.62 + nMacro.r * 0.22 + nFine.g * 0.16;
+      float fineField = nFine.g * 0.62 + nSpot.g * 0.24 + nFine.a * 0.14;
+      /* Shift threshold dynamically with dorsal height -> dense charcoal saddle on back, bold crisp leopard blotches on side flanks, sparse speckles on belly! */
+      float spotThresh = mix(0.68, 0.36, sstep(0.14, 0.78, dorsal));
+      float blotch  = sstep(spotThresh - 0.07, spotThresh + 0.07, spotField);
+      float leopard = sstep(spotThresh + 0.02, spotThresh + 0.13, fineField);
+      /* Pale creamy-silver interstitial marbling peeking through heavy dorsal charcoal cape */
+      float dorsalPaleMarb = sstep(0.64, 0.80, nMacro.b * 0.52 + (1.0 - nSpot.g) * 0.48) * sstep(0.55, 0.88, dorsal);
+
+      float darkAmt = max(blotch, leopard * 0.92) * (1.0 - 0.42 * dorsalPaleMarb);
+      /* Heavy charcoal-slate dorsal crown & deep charcoal fluke/flipper margins */
+      darkAmt = max(darkAmt, sstep(0.72, 0.96, dorsal) * (0.72 - 0.32 * dorsalPaleMarb));
+      darkAmt = sat(max(darkAmt, edgeDark * (0.74 + 0.26 * blotch)));
+
+      vec3 charcoalInk = vec3(0.014, 0.022, 0.038);
+      vec3 slateMid    = vec3(0.095, 0.145, 0.21);
+      vec3 creamIvory  = mix(vec3(0.86, 0.85, 0.80), vec3(0.76, 0.82, 0.85), sstep(0.22, 0.65, dorsal));
+      vec3 skinCol     = mix(creamIvory, slateMid, sstep(0.10, 0.44, darkAmt));
+      skinCol          = mix(skinCol, charcoalInk, sstep(0.38, 0.76, darkAmt));
+      skinCol *= (0.93 + 0.12 * nPore.r);
+      skinCol = mix(skinCol, vec3(0.012, 0.018, 0.030), mouthMask * 0.80);
+
+      /* Delicate healed Arctic battle-scar / ice-scrape striations strictly on torso dorsal/shoulders (NEVER streaking flukes!) */
+      float scars = 0.0;
+      if (isTorso) {
+        vec3 scP1 = vec3(rp.z * 0.20 + rp.y * 0.48, rp.x * 1.75, rp.y * 1.35) + idOff * 4.1;
+        float scar1 = sstep(0.90, 0.97, textureLod(uNoise3D, scP1, 0.0).b);
+        scars = scar1 * sstep(0.46, 0.80, dorsal) * sstep(0.42, 0.78, nMacro.r);
+        skinCol = mix(skinCol, vec3(0.78, 0.83, 0.85), scars * 0.42);
+      }
+
+      /* Distance-faded silky micro-skin-pore bump (crisp in closeups, buttery zero-grain at 12-20m!) */
+      float bumpStr = 0.068 * sstep(22.0, 5.5, dist);
+      if (bumpStr > 0.004) {
+        float p0 = nPore.a - scars * 0.25;
+        float px = textureLod(uNoise3D, (rp + vec3(0.020, 0.0, 0.0)) * 4.8 + idOff, 0.0).a;
+        float pz = textureLod(uNoise3D, (rp + vec3(0.0, 0.0, 0.020)) * 4.8 + idOff, 0.0).a;
+        vec3 t1 = normalize(abs(N.y) < 0.9 ? cross(N, vec3(0.0, 1.0, 0.0)) : cross(N, vec3(1.0, 0.0, 0.0)));
+        vec3 t2 = cross(N, t1);
+        N = normalize(N + (t1 * (px - p0) + t2 * (pz - p0)) * bumpStr);
+      }
+
+      albedo = skinCol;
+      /* Calibrated silky wet blubber satin roughness (0.25..0.36) -> broad hydrodynamic sheen with ZERO 1-spp specular grain! */
+      rough  = clamp(mix(0.32, 0.25, darkAmt) + scars * 0.06 + (nPore.a - 0.5) * 0.035, 0.24, 0.38);
+      metal  = 0.02;
+      matAO  = mix(0.78, 1.0, dorsal) * (1.0 - 0.35 * mouthMask);
+      /* Subtle authentic backlit Arctic sea-teal SSS strictly on thin outer fluke/flipper margins (no neon cyan blow-out!) */
+      sss    = 0.14 + 0.32 * thinMargin;
+      sssCol = mix(vec3(0.06, 0.28, 0.38), vec3(0.08, 0.44, 0.54), thinMargin);
+      /* Wet blubber clearcoat Fresnel sheen + dancing sunlit caustic ripples locked to mottled back */
+      vec3 nCaust = sampleCaustic(h.pos, sunDir, act);
+      emissive = vec3(0.028, 0.16, 0.28) * fresN * (0.30 + 0.70 * max(N.y, 0.0)) * (isFluke ? 0.55 : 1.0)
+               + albedo * nCaust * max(N.y, 0.0) * 0.24;
     }
+    // === [/OWNER: narwhal-specialist] ===
   } else if (h.mat == MAT_TUBEWORM) {
     /* Giant Hydrothermal Tube Worm (Riftia pachyptila): weathered parchment stalks + velvety feathered crimson gill plumes! */
     if (h.uv.y < 0.70) {
@@ -1147,9 +1463,10 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
     float shMax = (act <= 1 && h.pos.y < 0.0) ? min(65.0, (-h.pos.y + 2.0) / max(sunDir.y, 0.25)) : 85.0;
     sh = traceShadow(h.pos + N * 0.06, jSun, 0.05, shMax);
   }
-  /* Combined RT ambient occlusion budget: 0 rays on tiny particles, 1 ray on Act 5 ice / Act 4 crystals / Acts 0-1, 2 rays elsewhere */
+  /* Combined RT ambient occlusion budget: 0 rays on tiny particles & open-water narwhals (uses noise-free anatomical matAO!) */
   float ao = 1.0;
-  int aoRays = (h.mat == MAT_AIR_BUBBLE || h.mat == MAT_ICE_CRYSTAL) ? 0 :
+  // === [OWNER: narwhal-specialist] ===
+  int aoRays = (h.mat == MAT_AIR_BUBBLE || h.mat == MAT_ICE_CRYSTAL || h.mat == MAT_NARWHAL) ? 0 :
                (((act == 5 && h.mat == MAT_GLACIAL_ICE) || (act == 4 && h.mat == MAT_BRINE_CRYSTAL)) ? 1 :
                ((act >= 2) ? 2 : 1));
   if (aoRays > 0) {
@@ -1159,7 +1476,10 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
       ao += traceShadow(h.pos + N * 0.06, aoDir, 0.05, 5.5);
     }
     ao = (0.16 + 0.84 * (ao / float(aoRays))) * mix(0.35, 1.0, matAO);
+  } else if (h.mat == MAT_NARWHAL) {
+    ao = mix(0.45, 1.0, matAO);
   }
+  // === [/OWNER: narwhal-specialist] ===
 
   float depth = max(-h.pos.y, 0.0);
   vec3 sunAtHit = sunCol * exp(-sigma * (depth / max(sunDir.y, 0.22)));
@@ -1663,20 +1983,26 @@ vec4 marchAtmosphere(vec3 ro, vec3 rd, float maxT, int act, float t, float jit) 
     float bass = syncVal(3u, t);
     float kick = syncVal(0u, t);
 
-    /* 1. Continuous, 100% seam-free low-lying magma thermal mist over full ray [0..marchEnd] (NEVER gated on ventMask!) */
+    /* 1. Continuous, 100% seam-free low-lying magma thermal mist over full ray [0..mistEnd] (NEVER gated on ventMask!) */
+    // === [OWNER: lava-specialist] ===
+    float mistEnd = min(maxT, 145.0);
     vec3 bgMist = vec3(0.0);
     const int SM = 10;
-    float dtM = marchEnd / float(SM);
+    float dtM = mistEnd / float(SM);
     for (int i = 0; i < SM; i++) {
       float s = (float(i) + jit) * dtM;
       vec3 p = ro + rd * s;
       float lz = p.z - WZ_MAGMA;
-      float distRift = length(vec2(p.x - magmaCenterX(lz), p.y + 13.5));
-      float floorMask = smoothstep(-3.0, -13.0, p.y);
-      float riftGlow = exp(-distRift * 0.21) * floorMask * (0.82 + 0.26 * bass + 0.16 * kick);
-      float distFade = smoothstep(84.0, 48.0, s);
-      bgMist += vec3(1.10, 0.22, 0.03) * riftGlow * distFade * 0.0095 * dtM;
+      float dLat = max(abs(p.x - lavaRiverX(lz)) - lavaRiverW(lz) * 0.72, 0.0);
+      float ry = lavaRiverY(lz);
+      float distRift = length(vec2(dLat, p.y - ry));
+      float floorMask = smoothstep(ry + 11.5, ry + 0.5, p.y);
+      float farCool = 1.0 - sstep(115.0, 165.0, lz);
+      float riftGlow = exp(-distRift * 0.19) * floorMask * farCool * (0.82 + 0.22 * bass + 0.12 * kick);
+      float distFade = smoothstep(145.0, 72.0, s);
+      bgMist += vec3(1.12, 0.22, 0.03) * riftGlow * distFade * 0.0092 * dtM;
     }
+    // === [/OWNER: lava-specialist] ===
 
     /* 2. Collect ALL intersected black-smoker cylinders in a single 32-bit bitmask (ZERO slot eviction & ZERO local-memory spill!) */
     uint ventMask = 0u;
@@ -1772,9 +2098,12 @@ vec4 marchAtmosphere(vec3 ro, vec3 rd, float maxT, int act, float t, float jit) 
         float powder = (1.0 - exp(-dens * 1.65)) * (0.28 + 0.72 * exp(-dDown * 2.8));
         float topRim = exp(-dUp * 3.0) * (0.35 + 0.65 * smoothstep(2.0, 10.0, hMean));
 
+        // === [OWNER: lava-specialist] ===
         float lz = p.z - WZ_MAGMA;
-        float dR = length(vec2(p.x - magmaCenterX(lz), p.y + 13.5));
-        float rG = exp(-dR * 0.18) * (0.85 + 0.26 * bass);
+        float dLatP = max(abs(p.x - lavaRiverX(lz)) - lavaRiverW(lz) * 0.72, 0.0);
+        float dR = length(vec2(dLatP, p.y - lavaRiverY(lz)));
+        float rG = exp(-dR * 0.17) * (0.90 + 0.24 * bass);
+        // === [/OWNER: lava-specialist] ===
 
         /* Dense charcoal-obsidian cauliflower billows: fiery throat -> ruby-orange internal creases -> teal crest rims! */
         vec3 sootAmb = vec3(0.007, 0.012, 0.020);
@@ -2277,8 +2606,12 @@ void main() {
     const float hSteps[5] = float[5](3.5, 8.0, 14.0, 22.0, 32.0);
     for (int hi = 0; hi < 5; hi++) {
       vec3 hp = ro + rd * hSteps[hi];
+      // === [OWNER: lava-specialist] ===
       float hlz = hp.z - WZ_MAGMA;
-      float riftH = exp(-abs(hp.x - magmaCenterX(hlz)) * 0.24) * sstep(-3.0, -13.0, hp.y);
+      float hLat = max(abs(hp.x - lavaRiverX(hlz)) - lavaRiverW(hlz) * 0.72, 0.0);
+      float hry = lavaRiverY(hlz);
+      float riftH = exp(-hLat * 0.24) * sstep(hry + 11.0, hry + 0.5, hp.y);
+      // === [/OWNER: lava-specialist] ===
       float ventH = 0.0;
       for (uint vk = 0u; vk < 24u; vk += 3u) {
         vec4 vm = getVentMouth(vk);
@@ -2577,28 +2910,39 @@ void main() {
       if (traceStatic(hit.pos + primaryNorm * 0.07, reflD, 0.06, 54.0, rh)) {
         rDist = rh.t;
         if (rh.mat == MAT_MAGMA_CRUST) {
-          if (rh.col.r > 0.5) {
-            /* Terrain-conformed basalt lava-fall reflection (dark obsidian levees + crimson->orange flow!) */
-            float edgeR = abs(rh.uv.x - 0.5) * 2.0;
-            float endsR = smoothstep(0.02, 0.16, rh.uv.y) * smoothstep(1.0, 0.84, rh.uv.y);
-            float fnR = textureLod(uNoise3D, vec3(rh.uv.x * 2.4, rh.uv.y * 4.2 - t * 0.46, 0.25), 0.0).g;
-            float fHot = sat((1.0 - sstep(0.42, 0.72, edgeR)) * endsR * (0.35 + 0.65 * fnR));
-            rCol = vec3(0.025, 0.024, 0.030) + blackbody(920.0 + 1080.0 * pow(max(fHot, 1e-4), 1.30)) * sstep(0.20, 0.60, fHot) * 0.92;
-          } else {
-            /* Crisp molten lava river reflection dancing across wet volcanic glass! */
+          // === [OWNER: lava-specialist] ===
+          if (rh.col.r > 0.70 && rh.col.g > 0.70) {
+            /* Rich crimson-tangerine reflection of the flowing main valley lava river! */
             float rlz = rh.pos.z - WZ_MAGMA;
-            float rd_c = abs(rh.pos.x - magmaCenterX(rlz));
+            float farA = 1.0 - sstep(112.0, 164.0, rlz);
+            float edgeR = abs(rh.uv.x - 0.5) * 2.0;
+            float rFracR = sat(edgeR / 0.75);
+            float fnR = textureLod(uNoise3D, vec3((rh.uv.x - 0.5) * 2.2, (rh.uv.y - t * 2.75 + rFracR * rFracR * 2.5) * 0.155, 0.25), 0.0).r;
+            float rHot = sat((1.0 - sstep(0.68, 0.80, edgeR)) * (0.30 + 0.65 * fnR + 0.12 * rh.col.b)) * farA;
+            rCol = vec3(0.018, 0.018, 0.024) + blackbody(900.0 + 1140.0 * pow(max(rHot, 1e-4), 1.22)) * sstep(0.14, 0.58, rHot) * 0.96;
+          } else if (rh.col.r > 0.70) {
+            /* 1:1 Kilauea crimson-tangerine-gold side-wall tributary reflection */
+            float edgeR = abs(rh.uv.x - 0.5) * 2.0;
+            float fnR = textureLod(uNoise3D, vec3((rh.uv.x - 0.5) * 2.2, (rh.uv.y - t * 2.35) * 0.23, 0.25), 0.0).g;
+            float fHot = sat((1.0 - sstep(0.55, 0.75, edgeR)) * sstep(0.0, 1.35, rh.uv.y) * (0.34 + 0.60 * fnR + 0.12 * rh.col.b));
+            rCol = vec3(0.018, 0.018, 0.024) + blackbody(900.0 + 1140.0 * pow(max(fHot, 1e-4), 1.22)) * sstep(0.14, 0.56, fHot) * 0.94;
+          } else {
+            /* Dark glossy basalt canyon wall reflection with subtle molten shore-seep */
+            float rlz = rh.pos.z - WZ_MAGMA;
+            float rBank = abs(rh.pos.x - lavaRiverX(rlz)) - lavaRiverW(rlz);
             float rAux = textureLod(uMatNrm, vec3(rh.pos.xz * 0.11, 6.0), 2.0).a;
-            float rRiv = 1.0 - sstep(0.5, 4.2, rd_c);
-            float rProx = 1.0 - sstep(2.4, 15.0, rd_c);
-            float rMol = sat(rRiv * (0.35 + 0.65 * rAux) + pow(max(rAux, 1e-4), 1.4) * (0.04 + 0.96 * rProx));
-            rCol = vec3(0.025, 0.025, 0.032) + blackbody(960.0 + 1300.0 * pow(max(rMol, 1e-4), 1.15)) * sstep(0.18, 0.60, rMol) * 0.95;
+            float rMol = sat(pow(max(rAux, 1e-4), 1.65) * (1.0 - sstep(-0.2, 1.80, rBank)) * (1.0 - sstep(115.0, 165.0, rlz)) * 0.78);
+            rCol = vec3(0.020, 0.022, 0.030) + blackbody(890.0 + 1020.0 * pow(max(rMol, 1e-4), 1.28)) * sstep(0.18, 0.62, rMol) * 0.78;
           }
+          // === [/OWNER: lava-specialist] ===
         } else if (rh.mat == MAT_SULFIDE_CHIMNEY) {
+          // === [OWNER: lava-specialist] ===
           float thr = sstep(0.92, 0.99, rh.uv.y);
           float rlz = rh.pos.z - WZ_MAGMA;
-          float dF = length(vec2(rh.pos.x - magmaCenterX(rlz), rh.pos.y + 13.0));
-          rCol = vec3(0.05, 0.035, 0.03) + vec3(1.4, 0.34, 0.06) * exp(-dF * 0.16) + blackbody(1050.0 + 1250.0 * thr) * thr * 1.3;
+          float rLat = max(abs(rh.pos.x - lavaRiverX(rlz)) - lavaRiverW(rlz) * 0.72, 0.0);
+          float dF = length(vec2(rLat, rh.pos.y - lavaRiverY(rlz)));
+          rCol = vec3(0.05, 0.035, 0.03) + vec3(1.5, 0.36, 0.06) * exp(-dF * 0.15) + blackbody(1050.0 + 1250.0 * thr) * thr * 1.3;
+          // === [/OWNER: lava-specialist] ===
         } else if (rh.mat == MAT_TUBEWORM) {
           rCol = (rh.uv.y >= 0.70) ? vec3(0.92, 0.10, 0.04) : vec3(0.42, 0.36, 0.28);
         } else {
@@ -2643,7 +2987,15 @@ void main() {
           mDist = mh.t;
           vec3 mCaust = sampleCaustic(mh.pos, sunDir, act);
           if (mh.mat == MAT_NARWHAL) {
-            mCol = mix(vec3(0.08, 0.16, 0.28), vec3(0.68, 0.78, 0.86), sat(mh.norm.y * 0.5 + 0.5)) * (0.85 + mCaust * 1.8);
+            // === [OWNER: narwhal-specialist] ===
+            if (mh.uv.y < -1.5) {
+              mCol = vec3(0.88, 0.84, 0.72) * (0.90 + mCaust * 1.4);
+            } else {
+              float mSpot = textureLod(uNoise3D, mh.col * 0.85, 0.0).g;
+              mCol = mix(vec3(0.04, 0.08, 0.14), vec3(0.76, 0.82, 0.86), sstep(0.35, 0.72, 1.0 - mSpot) * sat(mh.norm.y * 0.4 + 0.55))
+                   * (0.85 + mCaust * 1.8);
+            }
+            // === [/OWNER: narwhal-specialist] ===
           } else if (mh.mat == MAT_POLAR_BENTHIC) {
             mCol = mh.col * (0.70 + mCaust * 2.0);
           } else if (mh.mat == MAT_AIR_BUBBLE || mh.mat == MAT_ICE_CRYSTAL) {

@@ -61,8 +61,8 @@ vec3 fishPath(uint fi, float t, vec3 rnd, float bass, vec3 camPos) {
   return pos;
 }
 
-// === [OWNER: magma-cryo-designer] ===
-/* Smooth C^2 sweeping S-ballet spline for the 3 Act VI Cryosphere Arctic Narwhals (strict >= 4m 3D separation!) */
+// === [OWNER: narwhal-specialist] ===
+/* Smooth C^2 sweeping S-ballet spline for the 3 Act VI Cryosphere Arctic Narwhals (strict >= 4.5m 3D separation!) */
 vec3 narwhalPosAt(uint k, float t) {
   float tu = (t - 142.5) / 26.25;
   float u = clamp(tu, 0.0, 1.0);
@@ -71,48 +71,373 @@ vec3 narwhalPosAt(uint k, float t) {
   float nz, nx, ny;
   if (k == 0u) {
     float aside = smoothstep(0.74, 1.0, u) * (-6.5);
-    nz = camLz + 14.8 + 1.1 * sin(dt0 * 0.34);
+    nz = camLz + 13.8 + 1.15 * sin(dt0 * 0.34);
     nx = iceCenterX(nz) + 3.6 * sin(dt0 * 0.42 + 0.15) + aside;
-    ny = -7.0 + 0.55 * sin(dt0 * 0.48 + 0.4);
+    ny = -6.8 + 0.72 * sin(dt0 * 0.48 + 0.4);
   } else if (k == 1u) {
     float aside = smoothstep(0.74, 1.0, u) * (7.2);
-    nz = camLz + 20.4 + 1.2 * cos(dt0 * 0.30 + 1.1);
+    nz = camLz + 19.6 + 1.25 * cos(dt0 * 0.30 + 1.1);
     nx = iceCenterX(nz) + 3.9 * sin(dt0 * 0.38 + 2.40) + aside;
-    ny = -4.6 + 0.50 * cos(dt0 * 0.44 + 1.7);
+    ny = -4.7 + 0.62 * cos(dt0 * 0.44 + 1.7);
   } else {
     float aside = smoothstep(0.74, 1.0, u) * (2.6);
-    nz = camLz + 9.8 + 0.9 * sin(dt0 * 0.36 + 2.3);
+    nz = camLz + 9.6 + 0.95 * sin(dt0 * 0.36 + 2.3);
     nx = iceCenterX(nz) + 3.2 * sin(dt0 * 0.44 - 1.10) + aside;
-    ny = -10.2 + 0.45 * sin(dt0 * 0.50 + 2.8);
+    ny = -9.9 + 0.58 * sin(dt0 * 0.50 + 2.8);
   }
   /* Keep strictly below ocean ceiling lead & safely above polar seabed */
-  ny = clamp(ny, -11.8, -3.4);
+  ny = clamp(ny, -11.6, -3.5);
   return vec3(nx, ny, WZ_ICE + nz);
 }
 
-void evalNarwhalPose(uint k, float t, out vec3 pos, out vec3 fwd, out vec3 rightV, out vec3 upV, out float sc) {
-  pos = narwhalPosAt(k, t);
-  vec3 pos2 = narwhalPosAt(k, t + 0.08);
-  vec3 v = pos2 - pos;
-  float vl = length(v);
-  fwd = (vl > 1e-4) ? (v / vl) : vec3(0.0, 0.0, 1.0);
-  /* Subtle rhythmic cetacean fluke-stroke pitch & graceful banking roll into sweeping turns */
-  float fi = float(k);
-  fwd = normalize(fwd + vec3(0.0, 0.045 * sin(t * 2.5 + fi * 1.9), 0.0));
-  float bank = clamp(-fwd.x * 0.42, -0.34, 0.34);
-  vec3 upHint = normalize(vec3(-fwd.z * bank, 1.0, fwd.x * bank));
-  rightV = normalize(cross(upHint, fwd));
-  if (length(rightV) < 0.001) rightV = vec3(1.0, 0.0, 0.0);
+void evalNarwhalPose(uint k, float t, out vec3 pos, out vec3 fwd, out vec3 rightV, out vec3 upV,
+                     out float sc, out float yawRate, out float bank) {
+  float dt = 0.14;
+  vec3 p0 = narwhalPosAt(k, t - dt);
+  pos     = narwhalPosAt(k, t);
+  vec3 p2 = narwhalPosAt(k, t + dt);
+  vec3 v0 = normalize(pos - p0 + vec3(0.0, 0.0, 1e-4));
+  vec3 v1 = normalize(p2 - pos + vec3(0.0, 0.0, 1e-4));
+  fwd = normalize(v0 + v1);
+  vec3 r0Raw = cross(vec3(0.0, 1.0, 0.0), fwd);
+  vec3 r0 = (dot(r0Raw, r0Raw) > 1e-6) ? normalize(r0Raw) : vec3(1.0, 0.0, 0.0);
+  /* Signed lateral turning rate along whale's local +X axis (r0) -> drives true spine curving & banking! */
+  vec3 turnVec = (v1 - v0) / dt;
+  yawRate = dot(turnVec, r0);
+  bank = clamp(yawRate * 1.55, -0.40, 0.40);
+  vec3 upHint = normalize(vec3(0.0, 1.0, 0.0) + r0 * bank);
+  vec3 rRaw = cross(upHint, fwd);
+  rightV = (dot(rRaw, rRaw) > 1e-6) ? normalize(rRaw) : vec3(1.0, 0.0, 0.0);
   upV = cross(fwd, rightV);
-  sc = (k == 2u) ? 0.94 : ((k == 0u) ? 1.14 : 1.02);
+  sc = (k == 2u) ? 0.96 : ((k == 0u) ? 1.15 : 1.04);
 }
-// === [/OWNER: magma-cryo-designer] ===
+
+/* Analytical traveling dorso-ventral cetacean spine wave + lateral turn curve
+ * Stiff athletic anterior ribcage (s < 0.40) -> C2-smooth lumbar/peduncle/fluke propulsion wave (zero inchworm arch!) */
+vec2 narwhalSpine(float z, uint k, float t, float yawRate) {
+  float fk = float(k);
+  float omega  = (k == 0u) ? 4.15 : ((k == 1u) ? 4.65 : 4.95); /* ~1.27..1.51s graceful whale stroke cycle */
+  float phase0 = (k == 0u) ? 0.35 : ((k == 1u) ? 2.45 : 4.60);
+  /* Organic active-fluke-beat vs serene-glide effort modulation */
+  float effort = 0.80 + 0.30 * sin(t * (0.68 + 0.14 * fk) + fk * 2.1);
+
+  /* Stiff thoracic ribcage & rigid head/tusk ahead of z=+0.45 -> C2-smooth propulsion flex from lumbar to flukes! */
+  float zC    = min(z, 0.45);
+  float sBack = clamp((0.45 - zC) / 3.45, 0.0, 1.0); /* 0 at mid-ribcage -> 1 at compact butterfly fluke trailing edge */
+  float s2    = sBack * sBack;
+
+  /* Traveling dorso-ventral propulsion wave propagating lumbar -> peduncle -> flukes (smooth C2 start!) */
+  float ph  = omega * t + phase0 - 0.88 * (0.45 - zC);
+  float env = effort * 0.64 * s2 * (0.42 + 0.58 * sBack);
+  /* Subtle counter-pitching head/melon recoil (~2.2 deg) & gentle shoulder heave (rigid straight tusk!) */
+  float headRecoil = -0.036 * effort * sin(omega * t + phase0 + 0.35) * (z - 0.75)
+                     - 0.038 * effort * sin(omega * t + phase0);
+  float cy = env * sin(ph) + headRecoil;
+
+  /* Graceful lateral spine curving INTO sweeping S-turns (C2 smooth from chest back!) */
+  float zT    = min(z, 0.75);
+  float sTurn = clamp((0.75 - zT) / 3.75, 0.0, 1.0);
+  float curv  = clamp(yawRate * 1.55, -0.52, 0.52);
+  float microSway = 0.045 * sTurn * sTurn * sin(omega * 0.5 * t + phase0 + 1.1);
+  float cx = curv * 0.94 * sTurn * sTurn + 0.035 * curv * max(z - 0.75, 0.0) + microSway;
+  return vec2(cx, cy);
+}
+
+/* Full anatomical GPU skinning transform for a rest-pose Narwhal point (shared by vertex skinning & fluke-tip bubbles!) */
+vec3 narwhalDeformPos(vec3 p, vec2 uv, uint k, float t, float yawRate, float bank) {
+  float fk = float(k);
+  float omega  = (k == 0u) ? 4.15 : ((k == 1u) ? 4.65 : 4.95);
+  float phase0 = (k == 0u) ? 0.35 : ((k == 1u) ? 2.45 : 4.60);
+  float effort = 0.80 + 0.30 * sin(t * (0.68 + 0.14 * fk) + fk * 2.1);
+
+  /* Individual anatomical variation across the 3 whales (distinct tusk length & girth — zero clones!) */
+  if (uv.y > -2.5 && uv.y < -1.5) {
+    float tuskSc = (k == 0u) ? 1.06 : ((k == 1u) ? 0.88 : 0.80);
+    p.z = 1.98 + (p.z - 1.98) * tuskSc;
+  } else {
+    float girthSc = (k == 0u) ? 1.04 : ((k == 1u) ? 0.98 : 0.94);
+    p.xy *= girthSc;
+  }
+
+  /* 1. Gentle Pectoral Flipper Sculling & Turn Feathering (strictly 0 at shoulder root -> zero detachment!) */
+  if (uv.y > 1.25 && uv.y < 2.75) {
+    float fSide = (p.x >= 0.0) ? 1.0 : -1.0;
+    float wFlip = smoothstep(0.40, 1.10, abs(p.x));
+    vec3 hinge = vec3(fSide * 0.44, -0.24, 0.90);
+    vec3 q = p - hinge;
+    float scullPh = omega * t + phase0 - 1.15;
+    float aRoll  = (0.14 * sin(scullPh) * effort + fSide * bank * 0.18) * wFlip;
+    float aPitch = (0.11 * cos(scullPh) * effort - fSide * yawRate * 0.15) * wFlip;
+    float aSweep = (0.055 * sin(scullPh + 0.55)) * wFlip;
+    /* Roll up/down */
+    float cr = cos(aRoll), sr = sin(aRoll);
+    float qxS = q.x * fSide;
+    float nxS = qxS * cr - q.y * sr;
+    float ny1 = qxS * sr + q.y * cr;
+    q.x = nxS * fSide; q.y = ny1;
+    /* Hydrofoil feather pitch */
+    float cp = cos(aPitch), sp = sin(aPitch);
+    float nz1 = q.z * cp - q.y * sp;
+    float ny2 = q.z * sp + q.y * cp;
+    q.z = nz1; q.y = ny2;
+    /* Subtle aft sweep */
+    float cw = cos(aSweep), sw = sin(aSweep);
+    float qx2 = q.x * fSide;
+    q.x = (qx2 * cw - q.z * sw) * fSide;
+    q.z =  qx2 * sw + q.z * cw;
+    p = hinge + q;
+  }
+
+  /* 2. Flexible Butterfly Fluke-Tip Hydrodynamic Lag / Whip opposite instantaneous vertical stroke velocity */
+  float tipFlex = 0.0;
+  if (uv.y > 2.8) {
+    float fluU = clamp(abs(p.x) / 0.78, 0.0, 1.0);
+    float chordLag = clamp((-2.30 - p.z) / 0.70, 0.0, 1.0);
+    float strokeVel = cos(omega * t + phase0 - 0.88 * 3.15);
+    tipFlex = -0.105 * effort * strokeVel * (0.45 * fluU * fluU + 0.55 * chordLag * chordLag);
+  }
+
+  /* 3. Frame-Following Orthonormal Spine Bending (preserves exact cross-section volume & zero shear!) */
+  vec2 c0 = narwhalSpine(p.z,        k, t, yawRate);
+  vec2 cP = narwhalSpine(p.z + 0.04, k, t, yawRate);
+  vec2 cM = narwhalSpine(p.z - 0.04, k, t, yawRate);
+  vec3 T_s = normalize(vec3((cP.x - cM.x) * 12.5, (cP.y - cM.y) * 12.5, 1.0));
+  /* Subtle torsional body roll along spine into turns */
+  float rollT = bank * 0.16 * clamp((p.z - 0.5) / 2.5, -1.0, 1.0);
+  vec3 U0  = vec3(sin(rollT), cos(rollT), 0.0);
+  vec3 R_s = normalize(cross(U0, T_s));
+  vec3 U_s = cross(T_s, R_s);
+  /* Smooth C-infinity arc-length foreshortening so curved tail never stretches (zero sign() step!) */
+  float dz = p.z - 0.45;
+  float cz = clamp(-0.13 * (c0.x * c0.x + c0.y * c0.y) * dz / (1.44 + dz * dz), -0.14, 0.14);
+  return vec3(c0.x, c0.y, p.z + cz) + R_s * p.x + U_s * (p.y + tipFlex);
+}
+
+/* Exclusive GPU Vertex Skinning Pass (pc.p2 == 2.0) for all 3 independent Hero Narwhal BLASes */
+void skinNarwhals(uint gid, uint hdr, float t) {
+  uint restOff = syncRaw[hdr + 30u];
+  uint packed  = syncRaw[hdr + 31u];
+  uint mids[3] = uint[3](31u, packed & 0xFFFFu, packed >> 16u);
+  uint vCnt = gRange[31u].z;
+  if (vCnt == 0u || gid >= vCnt * 3u) return;
+
+  uint k  = gid / vCnt;
+  uint vi = gid - k * vCnt;
+  uint dstOff = gRange[mids[k]].x;
+
+  vec3 nPos, nFwd, nR, nU; float nSc, yawRate, bank;
+  evalNarwhalPose(k, t, nPos, nFwd, nR, nU, nSc, yawRate, bank);
+
+  GeoVert rv = gVerts[restOff + vi];
+  vec3 rp = rv.p_ux.xyz;
+  vec3 rn = rv.n_uy.xyz;
+  float rnl = length(rn);
+  rn = (rnl > 1e-6) ? (rn / rnl) : vec3(0.0, 1.0, 0.0);
+  vec2 ruv = vec2(rv.p_ux.w, rv.n_uy.w);
+
+  /* Exact smooth deformed position & Jacobian-tangent surface normal (zero normal shear/artifacts!) */
+  vec3 b1 = normalize(abs(rn.y) < 0.9 ? cross(rn, vec3(0.0, 1.0, 0.0)) : cross(rn, vec3(1.0, 0.0, 0.0)));
+  vec3 b2 = cross(rn, b1);
+  const float eps = 0.004;
+  vec3 dp0 = narwhalDeformPos(rp,            ruv, k, t, yawRate, bank);
+  vec3 dp1 = narwhalDeformPos(rp + b1 * eps, ruv, k, t, yawRate, bank);
+  vec3 dp2 = narwhalDeformPos(rp + b2 * eps, ruv, k, t, yawRate, bank);
+  vec3 cr  = cross(dp1 - dp0, dp2 - dp0);
+  float crl = length(cr);
+  vec3 dn  = (crl > 1e-10) ? (cr / crl) : rn;
+
+  GeoVert outV;
+  outV.p_ux    = vec4(dp0, ruv.x);
+  outV.n_uy    = vec4(dn,  ruv.y);
+  outV.col_mat = rv.col_mat; /* preserve exact rest-pose 3D coords in col_mat.rgb for skin-locked mottling! */
+  gVerts[dstOff + vi] = outV;
+}
+// === [/OWNER: narwhal-specialist] ===
+
+// === [OWNER: kelp-specialist] ===
+/* Smooth organic underwater current displacement for Acts 0-1 Giant Kelp (4 out-of-phase variants k=0..3).
+ * Strictly zero displacement and zero derivative for local y <= 0.15m so roots stay 100% bolted to the seabed! */
+vec3 evalKelpMacroSway(vec3 p, float t, int k) {
+  float h0 = max(p.y - 0.15, 0.0);
+  if (h0 <= 0.0) return vec3(0.0);
+  /* Normalize over visible underwater column (~12.5m seabed-to-canopy) with smooth upper saturation */
+  float hn = h0 / 12.5;
+  hn = hn / (1.0 + 0.18 * max(hn - 1.0, 0.0));
+  float rootW = smoothstep(0.15, 2.5, p.y);
+  float bendW = rootW * (0.34 * hn + 0.66 * hn * hn);
+
+  /* 4 distinct slow rolling Monterey ocean surge trains (period ~4.6..5.9s) so clumps wave out-of-phase */
+  const float phases[4] = float[4](0.00, 1.62, 3.24, 4.78);
+  const float freqs[4]  = float[4](1.24, 1.11, 1.35, 1.06);
+  const vec2  dirs[4]   = vec2[4](
+    vec2(0.95,  0.31),
+    vec2(0.84, -0.54),
+    vec2(0.98,  0.20),
+    vec2(0.78,  0.63)
+  );
+  float vPh = phases[k];
+  float w1  = freqs[k];
+  vec2  dir = dirs[k];
+  vec2  perp = vec2(-dir.y, dir.x);
+
+  /* Graceful traveling S-wave climbing up the stipe + layered cross-current swell */
+  float ph1 = t * w1 - h0 * 0.36 + vPh + (p.x * 0.08 + p.z * 0.06);
+  float ph2 = t * (w1 * 0.61) - h0 * 0.20 + vPh * 1.7 + 1.15;
+  float ph3 = t * (w1 * 1.68) - h0 * 0.48 + vPh * 0.6;
+
+  float sMain  = (1.28 * sin(ph1) + 0.50 * sin(ph2) + 0.16 * sin(ph3)) * bendW;
+  float sCross = (0.48 * cos(ph2 + 0.45) + 0.22 * sin(ph1 * 1.12 + 1.35)) * bendW;
+  vec2  dXZ = dir * sMain + perp * sCross;
+  /* Physical arc-length foreshortening so swaying stipes curve gracefully rather than stretching */
+  float dY = -0.045 * dot(dXZ, dXZ) / (1.0 + 0.18 * h0);
+  return vec3(dXZ.x, dY, dXZ.y);
+}
+
+/* Graceful perpendicular ocean-surge flex for Acts 0-1 Lacy Gorgonian Reef Sea-Fans (2 out-of-phase variants) */
+vec3 evalSeaFanSway(vec3 p, float t, int sfVar) {
+  float h0 = max(p.y - 0.12, 0.0);
+  if (h0 <= 0.0) return vec3(0.0);
+  float hn = clamp(h0 / 1.85, 0.0, 1.15);
+  float w = smoothstep(0.12, 0.42, p.y) * (0.24 * hn + 0.76 * hn * hn);
+  float ph = (sfVar == 0) ? 0.45 : 3.35;
+  float freq = (sfVar == 0) ? 1.32 : 1.14;
+  float sp1 = t * freq - h0 * 0.92 + ph;
+  float sp2 = t * (freq * 0.64) - abs(p.x) * 0.85 + ph * 1.5;
+  /* Primary surge bend perpendicular to the fan plane (±Z) + gentle lateral sway & rim flutter */
+  float fz = (0.38 * sin(sp1) + 0.14 * sin(sp2) + 0.065 * sin(t * 2.15 + p.x * 2.0 + ph)) * w;
+  float fx = (0.15 * cos(sp1 * 0.88 + 0.4) + 0.055 * sin(sp2)) * w;
+  float fy = -0.10 * (fz * fz + fx * fx) / (0.35 + h0);
+  return vec3(fx, fy, fz);
+}
+
+/* Per-frame GPU vertex deformation + exact analytical Jacobian cofactor normal transform (pc.p2 == 1.0) */
+void deformActs01Plants(uint i) {
+  uint hdr = SYNC_CH * pc.sync_len;
+  uint restBase = syncRaw[hdr + 22u];
+  uint packed23 = syncRaw[hdr + 23u];
+  uint packed24 = syncRaw[hdr + 24u];
+  uint mKelp3   = packed23 & 0xFFFFu;
+  uint mFan0    = (packed23 >> 16u) & 0xFFFFu;
+  uint mFan1    = packed24 & 0xFFFFu;
+  uint animIds[6] = uint[6](6u, 7u, 8u, mKelp3, mFan0, mFan1);
+
+  uint localIdx = i;
+  uint meshId = 6u;
+  int variant = 0;
+  for (int k = 0; k < 6; k++) {
+    uint vc = gRange[animIds[k]].z;
+    if (localIdx < vc) {
+      meshId = animIds[k];
+      variant = k;
+      break;
+    }
+    localIdx -= vc;
+  }
+
+  uint liveIdx = gRange[meshId].x + localIdx;
+  uint restIdx = restBase + i;
+  GeoVert rv = gVerts[restIdx];
+  vec3 p0 = rv.p_ux.xyz;
+  vec3 n0 = rv.n_uy.xyz;
+  float t = pc.time;
+
+  vec3 pDef = p0;
+  vec3 nDef = n0;
+  const float eps = 0.03;
+  const float invEps = 1.0 / 0.03;
+
+  if (variant < 4) {
+    /* Giant Kelp: continuous macro current S-wave + exact 3x3 Jacobian cofactor normals */
+    vec3 d0 = evalKelpMacroSway(p0, t, variant);
+    pDef = p0 + d0;
+    if (p0.y > 0.12) {
+      vec3 Fx = vec3(1.0, 0.0, 0.0) + (evalKelpMacroSway(p0 + vec3(eps, 0.0, 0.0), t, variant) - d0) * invEps;
+      vec3 Fy = vec3(0.0, 1.0, 0.0) + (evalKelpMacroSway(p0 + vec3(0.0, eps, 0.0), t, variant) - d0) * invEps;
+      vec3 Fz = vec3(0.0, 0.0, 1.0) + (evalKelpMacroSway(p0 + vec3(0.0, 0.0, eps), t, variant) - d0) * invEps;
+      vec3 cn = cross(Fy, Fz) * n0.x + cross(Fz, Fx) * n0.y + cross(Fx, Fy) * n0.z;
+      float nl = length(cn);
+      nDef = (nl > 1e-5) ? (cn / nl) : n0;
+    }
+
+    /* Secondary independent blade ribbon wave & ruffled-margin flutter (strictly 0 at pneumatocyst base u=0!) */
+    int mat = int(rv.col_mat.w + 0.5);
+    if (mat == MAT_KELP_BLADE) {
+      float u = rv.p_ux.w;
+      float s = rv.n_uy.w * 2.0 - 1.0;
+      float bPh = rv.col_mat.y * TAU;
+      float yMask = smoothstep(0.15, 1.2, p0.y);
+      float bw = smoothstep(0.0, 0.20, u) * pow(max(u, 1e-5), 1.25) * yMask;
+      if (bw > 0.0001) {
+        float fFreq = 1.75 + 0.35 * sin(bPh * 1.3);
+        float fPh1  = t * fFreq - u * 4.5 + bPh + float(variant) * 1.62;
+        float fPh2  = t * (fFreq * 1.58) - u * 7.4 + bPh * 2.1;
+        float rip = (0.175 * sin(fPh1) + 0.052 * sin(fPh2)) * bw;
+        float edgeFlut = 0.040 * sin(fPh1 * 1.35 + s * 2.6) * (s * s) * bw;
+        float tipLag = (0.32 * sin(t * 1.18 - max(p0.y - 0.15, 0.0) * 0.36 + float(variant) * 1.62 - 0.72)
+                      + 0.11 * cos(t * 0.72 + bPh)) * bw;
+        pDef += nDef * (rip + edgeFlut) + vec3(tipLag, -0.04 * abs(rip), tipLag * 0.32);
+
+        /* Smooth analytical wave-slope normal tilt so sunlit mucilage highlights roll along undulating fronds */
+        float dRipDu = (-0.175 * 4.5 * cos(fPh1) - 0.052 * 7.4 * cos(fPh2)) * bw * 0.34;
+        vec3 radXZ = vec3(p0.x, 0.0, p0.z);
+        float rl = length(radXZ);
+        vec3 uDir = (rl > 0.02) ? (radXZ / rl) : vec3(1.0, 0.0, 0.0);
+        vec3 uTang = uDir - nDef * dot(uDir, nDef);
+        float utl = length(uTang);
+        if (utl > 0.05) {
+          uTang /= utl;
+          vec3 vTang = cross(nDef, uTang);
+          float dEdgeDs = 0.040 * 2.6 * cos(fPh1 * 1.35 + s * 2.6) * (s * s) * bw * 1.5;
+          nDef = normalize(nDef - uTang * clamp(dRipDu, -0.52, 0.52) - vTang * clamp(dEdgeDs, -0.32, 0.32));
+        }
+      }
+    }
+  } else {
+    /* Lacy Gorgonian Reef Sea-Fan: surge flex + exact 3x3 Jacobian cofactor normals */
+    int sfVar = variant - 4;
+    vec3 d0 = evalSeaFanSway(p0, t, sfVar);
+    pDef = p0 + d0;
+    if (p0.y > 0.09) {
+      vec3 Fx = vec3(1.0, 0.0, 0.0) + (evalSeaFanSway(p0 + vec3(eps, 0.0, 0.0), t, sfVar) - d0) * invEps;
+      vec3 Fy = vec3(0.0, 1.0, 0.0) + (evalSeaFanSway(p0 + vec3(0.0, eps, 0.0), t, sfVar) - d0) * invEps;
+      vec3 Fz = vec3(0.0, 0.0, 1.0) + (evalSeaFanSway(p0 + vec3(0.0, 0.0, eps), t, sfVar) - d0) * invEps;
+      vec3 cn = cross(Fy, Fz) * n0.x + cross(Fz, Fx) * n0.y + cross(Fx, Fy) * n0.z;
+      float nl = length(cn);
+      nDef = (nl > 1e-5) ? (cn / nl) : n0;
+    }
+  }
+
+  if (any(isnan(pDef)) || any(isinf(pDef))) pDef = p0;
+  if (any(isnan(nDef)) || any(isinf(nDef))) nDef = n0;
+
+  GeoVert outV;
+  outV.p_ux    = vec4(pDef, rv.p_ux.w);
+  outV.n_uy    = vec4(nDef, rv.n_uy.w);
+  outV.col_mat = rv.col_mat;
+  gVerts[liveIdx] = outV;
+}
+// === [/OWNER: kelp-specialist] ===
 
 void main() {
   uint i = gl_GlobalInvocationID.x;
+  uint hdr = SYNC_CH * pc.sync_len;
+
+  // === [OWNER: narwhal-specialist] ===
+  if (pc.p2 > 1.5 && pc.p2 < 2.5) {
+    skinNarwhals(i, hdr, pc.time);
+    return;
+  }
+  // === [/OWNER: narwhal-specialist] ===
+
   if (i >= pc.n_dyn) return;
 
-  uint hdr = SYNC_CH * pc.sync_len;
+  // === [OWNER: kelp-specialist] ===
+  if (abs(pc.p2 - 1.0) < 0.25) {
+    deformActs01Plants(i);
+    return;
+  }
+  // === [/OWNER: kelp-specialist] ===
+
   uint fishLo    = syncRaw[hdr + 0u], fishHi    = syncRaw[hdr + 1u];
   uint mantaLo   = syncRaw[hdr + 2u], mantaHi   = syncRaw[hdr + 3u];
   uint crysLo    = syncRaw[hdr + 4u], crysHi    = syncRaw[hdr + 5u];
@@ -246,36 +571,46 @@ void main() {
      *   3..902:       900 World-Stationary Fizzy Silver Micro-Bubbles trailing off Narwhal fluke & tusk tips (ZERO TAA ghosting!)
      *   903..1142:    240 Delicate Slow-Rising Brine-Plume Micro-Bubbles along the 8 Brinicles!
      *   1143..5999: 4,857 Sparkling Sunlit Diamond-Dust Ice Platelets floating in the cathedral lead! */
+    // === [OWNER: narwhal-specialist] ===
     if (i < 3u) {
-      vec3 pos, fwd, rV, uV; float sc;
-      evalNarwhalPose(i, t, pos, fwd, rV, uV, sc);
-      writeInst(i, pos, fwd, uV, vec3(sc), 31u /* MESH_DYN_NARWHAL */, i + 30u, narwhalLo, narwhalHi);
+      vec3 pos, fwd, rV, uV; float sc, yawRate, bank;
+      evalNarwhalPose(i, t, pos, fwd, rV, uV, sc, yawRate, bank);
+      uint packed = syncRaw[hdr + 31u];
+      uint nMid = (i == 0u) ? 31u : ((i == 1u) ? (packed & 0xFFFFu) : (packed >> 16u));
+      uint nLo  = (i == 0u) ? narwhalLo : ((i == 1u) ? syncRaw[hdr + 26u] : syncRaw[hdr + 28u]);
+      uint nHi  = (i == 0u) ? narwhalHi : ((i == 1u) ? syncRaw[hdr + 27u] : syncRaw[hdr + 29u]);
+      writeInst(i, pos, fwd, uV, vec3(sc), nMid, i + 30u, nLo, nHi);
       return;
     }
 
     if (i < 903u) {
-      /* 900 Physically World-Stationary Fizzy Silver Micro-Bubbles shed from Narwhal fluke tips (d(age)/dt = EXACT 1.0 -> ZERO ghosting!) */
+      /* 900 Physically World-Stationary Fizzy Silver Micro-Bubbles shed off the ACTUAL flexing butterfly fluke tips & spiral tusk! */
       uint bi = i - 3u;
       uint nk = bi % 3u;
       vec3 r2 = hash33(uvec3(bi * 31u + 5u, nk * 97u + 17u, 521u));
       float T_life = 2.1 + 0.9 * r2.x;
       float age = fract(rnd.x + t / T_life) * T_life;
-      float tBirth = t - age; /* STRICTLY CONSTANT in world space over bubble lifetime! */
-      vec3 nPos, nFwd, nRight, nUp; float nSc;
-      evalNarwhalPose(nk, tBirth, nPos, nFwd, nRight, nUp, nSc);
+      float tBirth = t - age; /* STRICTLY CONSTANT in world space over bubble lifetime -> ZERO TAA ghosting! */
+      vec3 nPos, nFwd, nRight, nUp; float nSc, nYaw, nBank;
+      evalNarwhalPose(nk, tBirth, nPos, nFwd, nRight, nUp, nSc, nYaw, nBank);
 
-      vec3 emitPos;
+      vec3 localEmit;
       float swirlSide;
       if (r2.y < 0.88) {
-        /* Twin gentle hydrodynamic fluke-tip wake ribbons */
+        /* Twin hydrodynamic sinusoidal wake ribbons synced directly to the live flexed compact butterfly fluke tips! */
         swirlSide = (r2.y < 0.44) ? -1.0 : 1.0;
-        float spanFrac = 0.55 + 0.48 * r2.z;
-        emitPos = nPos - nFwd * (2.78 * nSc) + nRight * (swirlSide * spanFrac * 1.10 * nSc) - nUp * (0.12 * nSc);
+        float spanFrac = 0.55 + 0.45 * r2.z;
+        vec3 restTip = vec3(swirlSide * spanFrac * 0.74, -0.08, -2.78 - 0.14 * (1.0 - spanFrac));
+        localEmit = narwhalDeformPos(restTip, vec2(spanFrac, 3.5), nk, tBirth, nYaw, nBank);
       } else {
-        /* Delicate fine micro-bubble trickle off the spiraled ivory tusk */
+        /* Delicate fine micro-bubble trickle off the live moving spiraled ivory tusk */
         swirlSide = (rnd.z > 0.5) ? 1.0 : -1.0;
-        emitPos = nPos + nFwd * ((2.6 + 1.85 * r2.z) * nSc) - nUp * (0.05 * nSc);
+        float ft = 0.25 + 0.72 * r2.z;
+        vec3 restTusk = vec3(-0.052, -0.045, 1.98 + ft * 2.82);
+        localEmit = narwhalDeformPos(restTusk, vec2(ft, -2.0), nk, tBirth, nYaw, nBank);
       }
+      vec3 emitPos = nPos + (nRight * localEmit.x + nUp * localEmit.y + nFwd * localEmit.z) * nSc;
+    // === [/OWNER: narwhal-specialist] ===
 
       /* Calm physically decaying wingtip-eddy dispersion + gentle buoyant upward drift (~0.24 m/s -> crisp TAA!) */
       float swirlAng = rnd.z * TAU + swirlSide * 1.35 * log(1.0 + age * 2.2);

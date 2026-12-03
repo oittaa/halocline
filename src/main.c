@@ -274,6 +274,19 @@ static void gen_mips(VkCommandBuffer c, VkImg *I) {
   }
 }
 
+/* === [OWNER: kelp-specialist + narwhal-specialist] === */
+static uint32_t g_kelp_rest_off = 0;
+static uint32_t g_kelp_anim_v_total = 0;
+static const int g_kelp_anim_meshes[6] = {
+  MESH_KELP0, MESH_KELP1, MESH_KELP2, MESH_KELP3, MESH_REEF_SEAFAN, MESH_REEF_SEAFAN1
+};
+static int is_anim_blas(int mesh_id) {
+  return mesh_id == MESH_KELP0 || mesh_id == MESH_KELP1 || mesh_id == MESH_KELP2 ||
+         mesh_id == MESH_KELP3 || mesh_id == MESH_REEF_SEAFAN || mesh_id == MESH_REEF_SEAFAN1 ||
+         mesh_id == MESH_DYN_NARWHAL || mesh_id == MESH_DYN_NARWHAL1 || mesh_id == MESH_DYN_NARWHAL2;
+}
+/* === [/OWNER: kelp-specialist + narwhal-specialist] === */
+
 /* ---- Acceleration structure helper ---- */
 static void build_blas(int mesh_id) {
   MeshRange *mr = &g_geo.ranges[mesh_id];
@@ -293,7 +306,10 @@ static void build_blas(int mesh_id) {
   VkAccelerationStructureBuildGeometryInfoKHR bi; memset(&bi, 0, sizeof bi);
   bi.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
   bi.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-  bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+  /* === [OWNER: kelp-specialist + narwhal-specialist] === */
+  bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
+           | (is_anim_blas(mesh_id) ? VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR : 0u);
+  /* === [/OWNER: kelp-specialist + narwhal-specialist] === */
   bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
   bi.geometryCount = 1; bi.pGeometries = &g;
 
@@ -302,7 +318,10 @@ static void build_blas(int mesh_id) {
 
   VkAcc *A = &g_blas[mesh_id];
   A->buf = vk_mkbuf(sz.accelerationStructureSize, 0);
-  A->scratch = vk_mkbuf(sz.buildScratchSize, 0);
+  /* === [OWNER: kelp-specialist + narwhal-specialist] === */
+  VkDeviceSize scratch_sz = sz.buildScratchSize > sz.updateScratchSize ? sz.buildScratchSize : sz.updateScratchSize;
+  A->scratch = vk_mkbuf(scratch_sz, 0);
+  /* === [/OWNER: kelp-specialist + narwhal-specialist] === */
   VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR, 0, 0, A->buf.b, 0, sz.accelerationStructureSize, bi.type };
   VCK(vkCreateAccelerationStructureKHR(g_dev, &ci, 0, &A->h));
   bi.dstAccelerationStructure = A->h;
@@ -319,6 +338,40 @@ static void build_blas(int mesh_id) {
   A->addr = vkGetAccelerationStructureDeviceAddressKHR(g_dev, &dai);
 }
 
+/* === [OWNER: kelp-specialist + narwhal-specialist] === */
+/* Fast in-place hardware BLAS refit (VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR) for GPU-deformed meshes */
+static void record_refit_blas(VkCommandBuffer c, int mesh_id) {
+  MeshRange *mr = &g_geo.ranges[mesh_id];
+  VkAccelerationStructureGeometryKHR g; memset(&g, 0, sizeof g);
+  g.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+  g.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
+  g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+  g.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+  g.geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+  g.geometry.triangles.vertexData.deviceAddress = g_geo_vert.addr + (VkDeviceSize)mr->v_off * sizeof(GeoVert);
+  g.geometry.triangles.vertexStride = sizeof(GeoVert);
+  g.geometry.triangles.maxVertex = mr->v_cnt > 0 ? mr->v_cnt - 1 : 0;
+  g.geometry.triangles.indexType = VK_INDEX_TYPE_UINT32;
+  g.geometry.triangles.indexData.deviceAddress = g_geo_idx.addr + (VkDeviceSize)mr->i_off * sizeof(uint32_t);
+
+  uint32_t ntri = mr->i_cnt / 3u;
+  VkAcc *A = &g_blas[mesh_id];
+  VkAccelerationStructureBuildGeometryInfoKHR bi; memset(&bi, 0, sizeof bi);
+  bi.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+  bi.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+  bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+  bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
+  bi.srcAccelerationStructure = A->h;
+  bi.dstAccelerationStructure = A->h;
+  bi.scratchData.deviceAddress = A->scratch.addr;
+  bi.geometryCount = 1; bi.pGeometries = &g;
+
+  VkAccelerationStructureBuildRangeInfoKHR ri = { ntri, 0, 0, 0 };
+  const VkAccelerationStructureBuildRangeInfoKHR *pri = &ri;
+  vkCmdBuildAccelerationStructuresKHR(c, 1, &bi, &pri);
+}
+/* === [/OWNER: kelp-specialist + narwhal-specialist] === */
+
 static void init_tlas(VkAcc *A, VkDeviceAddress inst_addr, uint32_t max_inst, int dynamic) {
   VkAccelerationStructureGeometryKHR g; memset(&g, 0, sizeof g);
   g.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
@@ -330,7 +383,11 @@ static void init_tlas(VkAcc *A, VkDeviceAddress inst_addr, uint32_t max_inst, in
   VkAccelerationStructureBuildGeometryInfoKHR bi; memset(&bi, 0, sizeof bi);
   bi.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
   bi.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-  bi.flags = dynamic ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR : VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+  /* === [OWNER: kelp-specialist] === */
+  bi.flags = dynamic
+           ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR
+           : (VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR);
+  /* === [/OWNER: kelp-specialist] === */
   bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
   bi.geometryCount = 1; bi.pGeometries = &g;
 
@@ -338,7 +395,10 @@ static void init_tlas(VkAcc *A, VkDeviceAddress inst_addr, uint32_t max_inst, in
   vkGetAccelerationStructureBuildSizesKHR(g_dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, &max_inst, &sz);
 
   A->buf = vk_mkbuf(sz.accelerationStructureSize, 0);
-  A->scratch = vk_mkbuf(sz.buildScratchSize, 0);
+  /* === [OWNER: kelp-specialist] === */
+  VkDeviceSize scratch_sz = sz.buildScratchSize > sz.updateScratchSize ? sz.buildScratchSize : sz.updateScratchSize;
+  A->scratch = vk_mkbuf(scratch_sz, 0);
+  /* === [/OWNER: kelp-specialist] === */
   VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR, 0, 0, A->buf.b, 0, sz.accelerationStructureSize, bi.type };
   VCK(vkCreateAccelerationStructureKHR(g_dev, &ci, 0, &A->h));
   bi.dstAccelerationStructure = A->h;
@@ -375,6 +435,32 @@ static void record_rebuild_tlas_dyn(VkCommandBuffer c, uint32_t count) {
   vkCmdBuildAccelerationStructuresKHR(c, 1, &bi, &pri);
   vk_barrier_compute(c);
 }
+
+/* === [OWNER: kelp-specialist] === */
+static void record_refit_tlas_static(VkCommandBuffer c) {
+  VkAccelerationStructureGeometryKHR g; memset(&g, 0, sizeof g);
+  g.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+  g.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
+  g.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+  g.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+  g.geometry.instances.data.deviceAddress = g_static_inst_buf.addr;
+
+  VkAccelerationStructureBuildGeometryInfoKHR bi; memset(&bi, 0, sizeof bi);
+  bi.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+  bi.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+  bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+  bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
+  bi.srcAccelerationStructure = g_tlas_static.h;
+  bi.dstAccelerationStructure = g_tlas_static.h;
+  bi.scratchData.deviceAddress = g_tlas_static.scratch.addr;
+  bi.geometryCount = 1; bi.pGeometries = &g;
+
+  VkAccelerationStructureBuildRangeInfoKHR ri = { g_geo.ninst, 0, 0, 0 };
+  const VkAccelerationStructureBuildRangeInfoKHR *pri = &ri;
+  vkCmdBuildAccelerationStructuresKHR(c, 1, &bi, &pri);
+  vk_barrier_compute(c);
+}
+/* === [/OWNER: kelp-specialist] === */
 
 /* ---- Shader stage compilation (via libshaderc.so.1) ---- */
 static VkShaderModule vk_compile_stage(int stage_id, const char *dev_file, int use_common, int use_nrc, const char *defs) {
@@ -634,9 +720,39 @@ static void record_frame(VkCommandBuffer c, float t, int export_mode, int spp_id
     dispatch_pipe(c, SH_BAKE_CAUSTIC, &pc, CAUST_SZ / 8u, CAUST_SZ / 8u, 1);
   }
 
+  /* === [OWNER: narwhal-specialist] === */
+  /* 2a. Act 5 Articulated Cetacean GPU Vertex Skinning + Hardware BLAS Refit (< 0.06 ms!) */
+  if (act == 5) {
+    uint32_t n_skin = g_geo.ranges[MESH_DYN_NARWHAL].v_cnt * 3u;
+    PushC pc_nar = pc;
+    pc_nar.p2 = 2.0f; /* exclusive narwhal vertex-skinning pass inside SH_SIM_BOIDS */
+    dispatch_pipe(c, SH_SIM_BOIDS, &pc_nar, (n_skin + 63u) / 64u, 1, 1);
+    record_refit_blas(c, MESH_DYN_NARWHAL);
+    record_refit_blas(c, MESH_DYN_NARWHAL1);
+    record_refit_blas(c, MESH_DYN_NARWHAL2);
+    vk_barrier_compute(c);
+  }
+  /* === [/OWNER: narwhal-specialist] === */
+
   /* 2. Dynamic GPU organism/particle simulation + TLAS instance generation + rebuild */
+  /* === [OWNER: kelp-specialist + narwhal-specialist] === */
+  pc.p2 = 0.0f; /* explicit reset after SH_BAKE_CAUSTIC (which leaves pc.p2 == 1.0f!) */
+  /* === [/OWNER: kelp-specialist + narwhal-specialist] === */
   dispatch_pipe(c, SH_SIM_BOIDS, &pc, (n_dyn + 63u) / 64u, 1, 1);
   record_rebuild_tlas_dyn(c, n_dyn);
+
+  /* === [OWNER: kelp-specialist] === */
+  /* 2b. Acts 0-1 Living Swaying Kelp & Gorgonian Sea-Fan GPU vertex deformation + BLAS/TLAS refit (< 0.15 ms!) */
+  if ((act == 0 || act == 1) && g_kelp_anim_v_total > 0u) {
+    PushC pc_kelp = pc;
+    pc_kelp.p2 = 1.0f;
+    pc_kelp.n_dyn = g_kelp_anim_v_total;
+    dispatch_pipe(c, SH_SIM_BOIDS, &pc_kelp, (g_kelp_anim_v_total + 63u) / 64u, 1, 1);
+    for (int k = 0; k < 6; k++) record_refit_blas(c, g_kelp_anim_meshes[k]);
+    vk_barrier_compute(c);
+    record_refit_tlas_static(c);
+  }
+  /* === [/OWNER: kelp-specialist] === */
 
   /* 3. Main Hardware RT + Volumetric + Spectral Underwater + NRC Scene Pass */
   dispatch_pipe(c, SH_SCENE, &pc, (g_fw + 7u) / 8u, (g_fh + 7u) / 8u, 1);
@@ -907,8 +1023,24 @@ static void preload_all(void) {
   }
   draw_loading(0.40f);
 
-  /* 4. Generate all 24 procedural 3D meshes & build BLASes + static & dynamic TLASes */
+  /* 4. Generate all procedural 3D meshes & build BLASes + static & dynamic TLASes */
   generate_all_geometry();
+  /* === [OWNER: kelp-specialist] === */
+  /* Append read-only rest-pose vertices for Acts 0-1 animated kelp & sea-fans inside g_geo_vert
+   * (strictly after g_narwhal_rest_voff rest block appended inside generate_all_geometry -> disjoint offsets!) */
+  g_kelp_rest_off = g_geo.nv;
+  {
+    uint32_t kelp_vsum = 0;
+    for (int k = 0; k < 6; k++) kelp_vsum += g_geo.ranges[g_kelp_anim_meshes[k]].v_cnt;
+    geo_reserve_v(kelp_vsum);
+    for (int k = 0; k < 6; k++) {
+      MeshRange *mr = &g_geo.ranges[g_kelp_anim_meshes[k]];
+      memcpy(g_geo.verts + g_geo.nv, g_geo.verts + mr->v_off, (size_t)mr->v_cnt * sizeof(GeoVert));
+      g_geo.nv += mr->v_cnt;
+    }
+    g_kelp_anim_v_total = kelp_vsum;
+  }
+  /* === [/OWNER: kelp-specialist] === */
   g_geo_vert   = vk_mkbuf((VkDeviceSize)g_geo.nv * sizeof(GeoVert), 0);
   g_geo_idx    = vk_mkbuf((VkDeviceSize)g_geo.ni * sizeof(uint32_t), 0);
   g_mesh_range = vk_mkbuf(sizeof(g_geo.ranges), 0);
@@ -971,6 +1103,24 @@ static void preload_all(void) {
     /* === [OWNER: aurora-optics-designer] === */
     addrs[10] = g_blas[MESH_DYN_BIRD].addr;   /* syncRaw[SYNC_HDR_FLOATS + 20u/+21u] */
     /* === [END OWNER: aurora-optics-designer] === */
+    /* === [OWNER: kelp-specialist] === */
+    {
+      uint32_t *sync_u = (uint32_t *)g_sync_buf.map + SYNC_HDR_FLOATS;
+      sync_u[22] = g_kelp_rest_off;
+      sync_u[23] = ((uint32_t)MESH_KELP3 & 0xFFFFu) | (((uint32_t)MESH_REEF_SEAFAN & 0xFFFFu) << 16);
+      sync_u[24] = ((uint32_t)MESH_REEF_SEAFAN1 & 0xFFFFu);
+      sync_u[25] = g_kelp_anim_v_total;
+    }
+    /* === [/OWNER: kelp-specialist] === */
+    /* === [OWNER: narwhal-specialist] === */
+    addrs[13] = g_blas[MESH_DYN_NARWHAL1].addr; /* syncRaw[SYNC_HDR_FLOATS + 26u/+27u] */
+    addrs[14] = g_blas[MESH_DYN_NARWHAL2].addr; /* syncRaw[SYNC_HDR_FLOATS + 28u/+29u] */
+    {
+      uint32_t *su = (uint32_t *)g_sync_buf.map + SYNC_HDR_FLOATS;
+      su[30] = g_narwhal_rest_voff;
+      su[31] = ((uint32_t)MESH_DYN_NARWHAL1 & 0xFFFFu) | (((uint32_t)MESH_DYN_NARWHAL2 & 0xFFFFu) << 16u);
+    }
+    /* === [/OWNER: narwhal-specialist] === */
     memcpy((float *)g_sync_buf.map + SYNC_HDR_FLOATS + 32u, g_vent_mouths, sizeof g_vent_mouths);
   }
 

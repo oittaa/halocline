@@ -185,27 +185,52 @@ void evalMat(int layer, vec2 uv, out vec3 alb, out float ao, out float rough, ou
     ao  = sat(0.24 + 0.76 * cup * (0.80 + 0.20 * starTeeth));
     rough = mix(0.64, 0.20, sat(rim * 0.85 + starTeeth * 0.55));
     aux = sat(lab * (0.86 + 0.14 * fineSept));
+/* === [END OWNER: aurora-optics-designer] === */
 
   } else if (layer == 3) {
-    /* LAYER 3: Giant Kelp (Macrocystis) Golden-Bronze Bullate Honeycomb Blisters, Midrib & Wet Mucilage Sheen */
-    vec2 wuv = uv + vec2(tFbm(uv, 6, 3, 40u) - 0.5, tFbm(uv + 0.2, 6, 3, 41u) - 0.5) * 0.04;
-    /* Herringbone corrugated bullate wrinkles + organic translucent honeycomb blisters */
-    float corr = 0.5 + 0.5 * sin((wuv.x * 20.0 + sin(wuv.y * 6.0 * TAU) * 0.55) * TAU);
-    float subCorr = 0.5 + 0.5 * sin((wuv.x * 44.0 - wuv.y * 10.0) * TAU);
-    vec3 cell = tVoronoi(vec2(wuv.x, wuv.y * 2.0), 32, 42u);
-    float blister = pow(sat(1.0 - cell.x * 1.15), 0.75);
-    float vein = 0.5 + 0.5 * sin(wuv.y * 8.0 * TAU);
-    float fine = tFbm(uv, 128, 3, 43u);
-    h = sat(corr * 0.34 + blister * 0.36 + subCorr * 0.10 + vein * 0.12 + fine * 0.08);
-    /* Authentic Monterey Bay golden-amber / olive-bronze Macrocystis pigment (never flat neon green!) */
-    vec3 deepKelp = vec3(0.11, 0.14, 0.022);
-    vec3 goldKelp = vec3(0.46, 0.39, 0.065);
-    alb = mix(deepKelp, goldKelp, sat(h * 0.78 + fine * 0.22));
-    ao  = sat(0.54 + 0.46 * h);
-    rough = mix(0.26, 0.09, sat(blister * 0.65 + corr * 0.35));
-    /* Thin membrane transmission mask for glowing sunlit kelp veins */
-    aux = sat(0.28 + 0.72 * blister * (0.65 + 0.35 * corr));
-/* === [END OWNER: aurora-optics-designer] === */
+    // === [OWNER: kelp-specialist] ===
+    /* LAYER 3: Photoreal Giant Kelp (Macrocystis pyrifera) Corrugated Bullate Honeycomb Blisters,
+     * Branching Lateral Venation, Deep Organic Crease AO, Wet Mucilage Specular & Stained-Glass Backlit Membrane */
+    vec2 wuv = uv + vec2(tFbm(uv, 5, 4, 40u) - 0.5, tFbm(uv + 0.23, 5, 4, 41u) - 0.5) * 0.048;
+    /* Bold macro corrugated bullate folds (readable even at 12-18m!) + medium diagonal herringbone pleats */
+    float macroWave = sin((wuv.x * 8.0 + sin(wuv.y * 3.0 * TAU) * 0.42) * TAU);
+    float corr = 0.5 + 0.5 * macroWave;
+    float midPleat = 0.5 + 0.5 * sin((wuv.x * 18.0 + wuv.y * 6.0 + (tFbm(uv, 8, 3, 46u) - 0.5) * 0.85) * TAU);
+    /* Two-scale organic bullate honeycomb blisters: puffed translucent domes framed by thicker reticulated vein walls */
+    vec3 cellMacro = tVoronoi(vec2(wuv.x * 2.0, wuv.y * 2.0), 10, 42u);
+    vec3 cellMicro = tVoronoi(vec2(wuv.x * 2.0, wuv.y * 2.0), 28, 44u);
+    float domeMacro = pow(max(sat(1.0 - cellMacro.x * 1.18), 1e-5), 0.72);
+    float domeMicro = pow(max(sat(1.0 - cellMicro.x * 1.15), 1e-5), 0.80);
+    /* Crisp branching reticulated structural vein walls along Voronoi borders (thicker, darker, opaque!) */
+    float netVein1 = 1.0 - smoothstep(0.015, 0.135, cellMacro.y);
+    float netVein2 = (1.0 - smoothstep(0.012, 0.110, cellMicro.y)) * 0.55;
+    /* Diagonal branching lateral venation ridges + fine longitudinal vascular fibers */
+    float diagVein = pow(max(0.5 + 0.5 * sin((wuv.x * 12.0 + wuv.y * 4.0 + (tFbm(uv, 6, 3, 47u) - 0.5) * 0.65) * TAU), 1e-5), 6.0);
+    float fibers = tRidge(vec2(wuv.x, wuv.y * 4.0), 16, 3, 45u);
+    float cellGrain = tFbm(uv, 128, 3, 43u);
+
+    /* Sculpted 3D heightfield: deep bullate valleys vs puffed wet blister domes & raised structural veins */
+    float blisterH = domeMacro * 0.58 + domeMicro * 0.42;
+    float veinRidge = sat(netVein1 * 0.75 + netVein2 * 0.35 + diagVein * 0.65);
+    h = sat(corr * 0.30 + midPleat * 0.14 + blisterH * 0.34 + veinRidge * 0.12 + fibers * 0.06 + cellGrain * 0.04);
+
+    /* Authentic Monterey Bay Macrocystis pigment: deep forest-olive-umber creases -> lush olive-emerald -> golden-amber domes! */
+    vec3 deepCrease  = vec3(0.042, 0.068, 0.011);
+    vec3 oliveTissue = vec3(0.165, 0.235, 0.028);
+    vec3 amberDome   = vec3(0.410, 0.315, 0.040);
+    vec3 veinCol     = vec3(0.065, 0.092, 0.015);
+    alb = mix(deepCrease, oliveTissue, sat(corr * 0.62 + midPleat * 0.25 + fibers * 0.22));
+    alb = mix(alb, amberDome, sat(blisterH * (0.48 + 0.52 * corr) * 0.88));
+    alb = mix(alb, veinCol, veinRidge * 0.58);
+    alb *= 0.86 + 0.28 * cellGrain;
+
+    /* Strong self-shadowing AO inside bullate valleys & corrugation troughs (eliminates flat paper look!) */
+    ao = sat(0.34 + 0.66 * (corr * 0.44 + blisterH * 0.44 + midPleat * 0.12) * (1.0 - 0.24 * netVein1));
+    /* Glossy wet mucilage specular micro-variation: slick wet domes (0.07) vs slightly satin veins/creases (0.28) */
+    rough = mix(0.28, 0.07, sat(blisterH * 0.62 + corr * 0.38 - veinRidge * 0.35));
+    /* Thin translucent stained-glass membrane mask: BRIGHT inside thin blister pockets, DARK along thick veins! */
+    aux = sat((0.14 + 0.86 * blisterH * (0.55 + 0.45 * corr)) * (1.0 - 0.72 * veinRidge));
+    // === [/OWNER: kelp-specialist] ===
 
   } else if (layer == 4) {
     /* LAYER 4: Fractured Abyssal Columnar Basalt & Glassy Obsidian Cleavage + Subtle Calcite Veins */
@@ -321,7 +346,9 @@ void main() {
 
     float dx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
     float dy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
-    float strength = (layer == 0 || layer == 3) ? 2.6 : 4.4;
+    // === [OWNER: kelp-specialist] ===
+    float strength = (layer == 0) ? 2.6 : ((layer == 3) ? 4.8 : 4.4);
+    // === [/OWNER: kelp-specialist] ===
     vec3 n = normalize(vec3(-dx * strength, -dy * strength, 1.0));
     vec4 cur = imageLoad(imgMatAlb, id);
     /* Final uMatNrm: R=nx*0.5+0.5, G=ny*0.5+0.5, B=rough, A=auxMask */
