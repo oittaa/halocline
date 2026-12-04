@@ -85,6 +85,9 @@ vec3 oceanWave(vec2 xz, float t, int oct) {
 }
 
 float actX(int a, float z) { return a <= 1 ? 5.5 * sin(z * .048) - 2. * cos(z * .025) : a == 2 ? 5. * sin(z * .055) : a == 3 ? 4.2 * sin(z * .068) : 4.5 * sin(z * .048) - 1.5 * cos(z * .09); }
+vec3 act2J(int k, float t) { float fk = float(k), z = 18. + fk * 7.2; return vec3(actX(2, z) + ((k & 1) == 0 ? -5.5 : 5.5) + .6 * sin(t * .45 + fk), 1.6 + .6 * cos(t * .55 + fk * 2.), 1e3 + z); }
+vec3 act2C(int k, float t) { float fk = float(k), az = k == 5 ? 34. : 54.; return vec3(actX(2, az) + (k == 5 ? 4.2 : -4.2) + .6 * sin(t * .5 + fk), -.2 + .7 * sin(t * .6 + fk), 1e3 + az); }
+vec3 act2S(float z, float t) { return vec3(actX(2, z) + 3.8 * sin(z * .18 - t * .6), .15 + 2.2 * cos(z * .14 - t * .5), 1e3 + z); }
 
 vec3 getCamera(float t, out vec3 ro, out vec3 ta) {
   const float t0[8] = float[8](0, 30, 60, 90, 120, 142.5, 168.75, 180);

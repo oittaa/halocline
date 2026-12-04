@@ -1172,7 +1172,7 @@ static void preload_all(void) {
 #if HALOCLINE_USE_NRC
     if (g_nrc.enabled) {
       nrc_reset_to_init();
-      int nsteps = (a == 6) ? 32 : 56;
+      int nsteps = (a == 6) ? 48 : 80;
       for (int s = 0; s < nsteps; s += 8) {
         vk_begin_cmd();
         for (int b = 0; b < 8; b++) {

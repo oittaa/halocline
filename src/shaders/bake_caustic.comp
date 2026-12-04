@@ -10,11 +10,11 @@ void main() {
   ivec2 id = ivec2(gl_GlobalInvocationID.xy); uint sz = uint(imageSize(imgCaustic).x), m = sz - 1u;
   float fsz = float(sz), t = pc.time * .95; vec2 uv = (vec2(id) + .5) / fsz;
   if (pc.p2 < .5) {
-    for (int s = 0; s < 2; s++) {
-      vec2 suv = uv + (float(s) * .5 - .25) / fsz, g = tW(suv, t); vec3 n = normalize(vec3(g.x, 1, g.y));
+    for (int s = 0; s < 4; s++) {
+      vec2 suv = uv + (vec2(s & 1, s >> 1) * .5 - .25) / fsz, g = tW(suv, t); vec3 n = normalize(vec3(g.x, 1, g.y));
       for (int c = 0; c < 3; c++) {
         vec3 rf = refract(vec3(.23,-.96,.15), n, .76 - .01 * float(c)); vec2 p = fract(suv + rf.xz / max(-rf.y, .25) * .22) * fsz, f = fract(p); uvec2 i0 = uvec2(p);
-        for (uint o = 0u; o < 4u; o++) { uvec2 d = uvec2(o & 1u, o >> 1u); vec2 w = mix(1. - f, f, vec2(d)); atomicAdd(caustAccum[(((i0.y + d.y) & m) * sz + ((i0.x + d.x) & m)) * 4u + uint(c)], uint(128. * w.x * w.y + .5)); }
+        for (uint o = 0u; o < 4u; o++) { uvec2 d = uvec2(o & 1u, o >> 1u); vec2 w = mix(1. - f, f, vec2(d)); atomicAdd(caustAccum[(((i0.y + d.y) & m) * sz + ((i0.x + d.x) & m)) * 4u + uint(c)], uint(64. * w.x * w.y + .5)); }
       }
     }
   } else {

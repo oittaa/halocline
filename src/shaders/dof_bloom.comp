@@ -6,8 +6,8 @@ void main() {
   vec3 ro, ta, o = ctr.rgb, lW = vec3(.2,.7,.07), cg = getCamera(pc.time, ro, ta); float dp = max(abs(ctr.a), .2), coc = sat(abs(dp - cg.y) / max(dp, 1.5) * cg.z * 18.);
   if (coc > .04) {
     float rP = coc * 10. * float(pc.h) / 1080., wS = 1., ld = clamp(log2(max(rP * .5, 1.)), 0., 3.); vec3 sm = o;
-    for (int i = 1; i <= 8; i++) {
-      float r = sqrt(float(i) * .125) * rP, a = float(i) * 2.4 + float(pc.frame & 7u);
+    for (int i = 1; i <= 16; i++) {
+      float r = sqrt(float(i) * .0625) * rP, a = float(i) * 2.4 + float(pc.frame & 7u);
       vec4 s = textureLod(uTAA, clamp(uv + vec2(cos(a), sin(a)) * r * iR, .002, .998), ld);
       float w = abs(s.a) >= dp - .5 ? 1. : coc; sm += s.rgb * w; wS += w;
     }
@@ -17,7 +17,7 @@ void main() {
   for (int m = 1; m <= 4; m++) {
     float ld = float(m); vec2 st = iR * exp2(ld) * 1.3;
     vec3 b = (textureLod(uTAA, uv + st, ld).rgb + textureLod(uTAA, uv - st, ld).rgb) * .5;
-    o += b * sstep(.9, 3., dot(b, lW)) * (.5 - .08 * ld) * (act / 2 == 1 ? .2 : .16);
+    o += b * sstep(1.2, 3.6, dot(b, lW)) * (.5 - .08 * ld) * (act / 2 == 1 ? .2 : .15);
   }
   for (int k = -2; k <= 2; k++) { vec3 sp = textureLod(uTAA, uv + vec2(iR.x * 12. * float(k), 0), 2.).rgb; o += sp * sstep(2.5, 6., dot(sp, lW)) * (.024 - .008 * float(abs(k))) * (act == 3 ? vec3(1,.8,.6) : vec3(.8,.9,1)); }
   imageStore(imgBloom, px, vec4(bad3(o) ? vec3(0) : o, ctr.a));

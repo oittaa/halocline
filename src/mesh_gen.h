@@ -513,14 +513,22 @@ static float sdf_unified(float x, float y, float z, int id) {
       { {0,0,25,7},{-39,-31,32,5},{0,0,0,0} }, { {0,0,37,6},{0,0,0,0},{0,0,0,0} }
     };
     int v = id - 4; float d = 1e6f;
-    for (int k = 0; k < 3; k++) if (LB[v][k][3]) d = mg_smin(d, sd_poly(x + LB[v][k][0] * 0.2f, y, z + LB[v][k][1] * 0.2f, PL + LB[v][k][2], LB[v][k][3], 0.15f), 0.35f);
+    for (int k = 0; k < 3; k++) if (LB[v][k][3]) d = mg_smin(d, sd_poly(x + LB[v][k][0] * 0.2f, y, z + LB[v][k][1] * 0.2f, PL + LB[v][k][2], LB[v][k][3], 0.08f), 0.22f);
     if (v == 3) return fmaxf(fmaxf(d + 0.7f * expf(-y * y * 5.5f) + fmaxf(-y, 0) * 0.35f, y - 0.75f), -y - 2.65f);
     if (v == 0) {
-      d = mg_smin(d, fmaxf(fmaxf(fabsf(x) - 12.0f, fabsf(z) - 7.0f), 0.95f * y + 0.25f * x - 15.0f), 0.4f);
+      d = mg_smin(d, fmaxf(fmaxf(fabsf(x) - 12.0f, fabsf(z) - 7.0f), 0.95f * y + 0.25f * x - 15.0f), 0.3f);
       float ax = fabsf(x - 0.5f); d = mg_smax(d, -mg_smax(fmaxf(ax - 6.5f, -y - 5.0f), y - (11.0f - 0.15f * ax * ax - 0.7f * ax), 0.3f), 0.25f);
-    } else if (v == 1) { float gx = x - 1.8f, gy = y - 2.0f, gz = z - 9.0f; d = mg_smax(d, -(sqrtf(gx * gx * 0.45f + gy * gy * 0.9f + gz * gz * 0.4f) - 5.0f), 0.3f); }
-    else { float cx = (x - 1.8f) * 0.9f + z * 0.4f; d = mg_smax(d, -fmaxf(fabsf(cx) - (0.65f + fmaxf(y - 3.5f, 0) * 0.25f), 4.0f - y), 0.2f); }
-    return fmaxf(d, -y - 10.0f) + 2.0f * expf(-((y - 0.5f) * (y - 0.5f)) * 0.75f) + (mg_fbm3(x * 0.13f + v * 4.5f, y * 0.13f, z * 0.13f, 3, 1) - 0.5f) * 0.9f;
+    } else if (v == 1) {
+      float gx = x - 1.8f, gy = y - 2.0f, gz = z - 9.0f;
+      d = mg_smax(d, -(sqrtf(gx * gx * 0.45f + gy * gy * 0.9f + gz * gz * 0.4f) - 5.0f), 0.25f);
+      d = mg_smax(d, -fmaxf(fabsf((x - 1.5f) * 0.7f - z * 0.7f) - 2.2f, 5.5f - y), 0.25f);
+    } else {
+      float cx = (x - 1.8f) * 0.9f + z * 0.4f; d = mg_smax(d, -fmaxf(fabsf(cx) - (0.65f + fmaxf(y - 3.5f, 0) * 0.25f), 4.0f - y), 0.2f);
+    }
+    float r1 = mg_ridge(x * 0.13f + v * 3.1f, z * 0.13f + y * 0.06f, 3), r2 = mg_ridge(x * 0.28f - y * 0.1f, z * 0.28f + v * 5.0f, 2);
+    float fl = fabsf(sinf(y * 0.5f + x * 0.14f - z * 0.12f + r1 * 1.1f)), rs = 0.35f + 0.65f * mg_smooth(-1.5f, 3.5f, y);
+    float notch = 1.65f * expf(-((y - 0.45f) * (y - 0.45f)) * 1.6f) - 0.95f * expf(-((y + 2.2f) * (y + 2.2f)) * 0.5f);
+    return fmaxf(d, -y - 10.0f) + notch + ((0.55f - r1) * 1.85f + (0.5f - r2) * 0.55f) * rs - fl * 0.28f;
   }
   if (id < 10) {
     int v = id - 8; float H = v ? 8.5f : 11.0f, lx = x - (v ? -0.15f : 0.15f) * y, lz = z - (v ? 0.15f : -0.1f) * y;
@@ -666,22 +674,22 @@ static void generate_all_geometry(void) {
 #endif
   mg_seed = 0x5A17C0DEu;
 
-  /* 1. ALL 5 HIGH-RAM ERODED TERRAINS (768^2 Reef/Magma, 640^2 Ice, 576^2 Abyss/Brine, 1.1M-1.7M droplets!) */
+  /* 1. ALL 5 HIGH-RAM ERODED TERRAINS (768^2 Reef/Magma, 640^2 Abyss/Brine/Ice, 1.3M-1.7M droplets!) */
   static const int16_t tc[5][8] = {
-    { MESH_REEF_TERRAIN,0,768,-80,80,-45,115,160 }, { MESH_ABYSS_CANYON,1,576,-52,52,-25,105,110 },
-    { MESH_MAGMA_VALLEY,2,768,-74,74,-20,175,170 }, { MESH_BRINE_BASIN, 3,576,-55,55,-55, 55,110 }, { MESH_ICE_FLOOR,4,640,-56,56,-25,90,130 }
+    { MESH_REEF_TERRAIN,0,768,-80,80,-45,115,160 }, { MESH_ABYSS_CANYON,1,640,-52,52,-25,105,130 },
+    { MESH_MAGMA_VALLEY,2,768,-74,74,-20,175,170 }, { MESH_BRINE_BASIN, 3,640,-55,55,-55, 55,130 }, { MESH_ICE_FLOOR,4,640,-56,56,-25,90,130 }
   };
   for (int i = 0; i < 5; i++) build_eroded_terrain(tc[i]);
 
-  /* 2. ALL 12 HIGH-RAM L3-SDF HERO SCULPTURES (272x208x272 Icebergs, 272^3 Arches/Vault — compact int8_t!) */
+  /* 2. ALL 12 HIGH-RAM L3-SDF HERO SCULPTURES (320x240x320 Icebergs, 272^3 Arches/Vault — compact int8_t!) */
   static const int8_t sc[12][13] = {
     { MESH_SEA_ARCH,      0, MAT_REEF_ROCK,       2, 68,48,36,-54,-42,-21,54,  8,21 },
     { MESH_ABYSS_ARCH,    1, MAT_ABYSS_BASALT,    1, 64,44,30,-55,-41,-20,55, 33,20 },
     { MESH_BRINE_RIBS,    2, MAT_BRINE_CARBONATE, 2, 48,30,26,-18, -1, -9,18, 14, 9 },
     { MESH_ICE_ARCH,      3, MAT_GLACIAL_ICE,     1, 64,44,32,-50,-42,-17,50,  1,17 },
-    { MESH_ICEBERG,       4, MAT_GLACIAL_ICE,     1, 68,52,68,-58,-24,-58,58, 60,58 },
-    { MESH_ICEBERG2,      5, MAT_GLACIAL_ICE,     1, 68,52,68,-58,-24,-58,58, 64,58 },
-    { MESH_ICEBERG3,      6, MAT_GLACIAL_ICE,     1, 68,50,68,-56,-24,-48,56, 48,48 },
+    { MESH_ICEBERG,       4, MAT_GLACIAL_ICE,     1, 80,60,80,-58,-24,-58,58, 60,58 },
+    { MESH_ICEBERG2,      5, MAT_GLACIAL_ICE,     1, 80,60,80,-58,-24,-58,58, 64,58 },
+    { MESH_ICEBERG3,      6, MAT_GLACIAL_ICE,     1, 80,58,80,-56,-24,-48,56, 48,48 },
     { MESH_ICE_FLOE,      7, MAT_GLACIAL_ICE,     1, 44,18,44,-19, -6,-19,19,  4,19 },
     { MESH_KARST_PILLAR,  8, MAT_BRINE_CARBONATE, 2, 40,50,40,-10,-10,-10,11, 25,10 },
     { MESH_KARST_PILLAR2, 9, MAT_BRINE_CARBONATE, 2, 40,48,40,-10,-10,-10,10, 21,10 },
