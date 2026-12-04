@@ -29,7 +29,7 @@ layout(rgba16f,binding=23) uniform image2D imgBloom;
 layout(binding=24) uniform sampler2D uBloom;
 layout(rgba8,binding=25) uniform image2D imgFinal;
 #ifdef HALOCLINE_DEV
-layout(rgba16f,binding=26) uniform image2D imgFinal16;
+layout(rgba32f,binding=26) uniform image2D imgFinal16;
 #endif
 layout(std430,binding=27) readonly buffer BNrcW16 { float16_t w16[]; };
 layout(std430,binding=28) readonly buffer BNrcB16 { float16_t b16[]; };

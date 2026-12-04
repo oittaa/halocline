@@ -31,8 +31,9 @@ void main() {
   }
   vec3 srgb = sat3(pow(sat3(col + (u01(pcgHash(uint(px.x) ^ pcgHash(uint(px.y) + pc.frame * 7919u))) - .5) * .014), vec3(.4545)));
 #ifdef HALOCLINE_DEV
-  if (((px.x | px.y) & 1) == 0) atomicAdd(syncRaw[sB + 2u], uint(dot(srgb, lW) * 255. + .5) * 4u);
-  imageStore(imgFinal16, px, vec4(srgb, 1));
+  if (((px.x | px.y) & 1) == 0 && ((pc.flags & 2u) == 0u || pc.p0 < .5)) atomicAdd(syncRaw[sB + 2u], uint(dot(srgb, lW) * 255. + .5) * 4u);
+  vec3 acc16 = ((pc.flags & 2u) != 0u && pc.p0 > .5) ? imageLoad(imgFinal16, px).rgb : vec3(0);
+  imageStore(imgFinal16, px, vec4(acc16 + srgb, 1));
 #endif
   imageStore(imgFinal, px, vec4(srgb, 1));
 }

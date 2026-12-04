@@ -130,7 +130,11 @@ typedef struct {
 } VkAcc;
 
 static VkBuf g_staging;
+#ifdef HALOCLINE_DEV
+#define STAGING_SZ (136u << 20)
+#else
 #define STAGING_SZ (64u << 20)
+#endif
 
 /* Unified image table: 0..5 static baked + font SDF, 6..12 per-res render targets, [13 fluid3d] */
 enum {
@@ -698,7 +702,11 @@ static void resize_targets(float scale) {
     }
 #endif
     vk_mkimg_ex(&g_rt[i], i < 5 ? g_fw : (uint32_t)g_W, i < 5 ? g_fh : (uint32_t)g_H, 1, 1,
+#ifdef HALOCLINE_DEV
+                (i == 5) ? VK_FORMAT_R8G8B8A8_UNORM : (i == 6) ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R16G16B16A16_SFLOAT,
+#else
                 (i == 5) ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT,
+#endif
                 (i == 2 || i == 3) ? g_taa_mips : 1u);
   }
   g_prev_time = -10.0f;
@@ -759,7 +767,12 @@ static void record_frame_ex(float t, int reset_hist, int do_nrc_train, int warm_
 #endif
   pc->sync_len = NSYNC;
 
+#ifdef HALOCLINE_DEV
+  int exp_sub = (export_mode && spp_idx > 0);
+  if (!warm_only && !exp_sub) {
+#else
   if (!warm_only) {
+#endif
     vkCmdResetQueryPool(g_cmd, g_qpool, 0, 2);
     vkCmdWriteTimestamp(g_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_qpool, 0);
 #if HALOCLINE_USE_NRC
@@ -768,6 +781,9 @@ static void record_frame_ex(float t, int reset_hist, int do_nrc_train, int warm_
 #endif
   }
 
+#ifdef HALOCLINE_DEV
+  if (!exp_sub) {
+#endif
   if (act <= 1 || (act == 4 && t < 138.2f) || act >= 5) {
     vkCmdFillBuffer(g_cmd, g_caust_accum.b, 0, VK_WHOLE_SIZE, 0);
     vk_barrier_all();
@@ -801,6 +817,9 @@ static void record_frame_ex(float t, int reset_hist, int do_nrc_train, int warm_
   dispatch_pipe(SH_SIM_BOIDS, pc, (n_dyn + 63u) / 64u, 1, 1);
   as_exec(&g_tlas_dyn, -1, g_dyn_inst.addr, VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR, n_dyn, 0);
   vk_barrier_all();
+#ifdef HALOCLINE_DEV
+  }
+#endif
 
   uint32_t gx = (g_fw + 7u) / 8u, gy = (g_fh + 7u) / 8u;
   dispatch_pipe(SH_SCENE, pc, gx, gy, 1);
@@ -814,7 +833,11 @@ static void record_frame_ex(float t, int reset_hist, int do_nrc_train, int warm_
   gen_mips(&g_hist[g_hcur]);
   dispatch_pipe(SH_DOF_BLOOM, pc, gx, gy, 1);
   dispatch_pipe(SH_POST, pc, ((uint32_t)g_W + 7u) / 8u, ((uint32_t)g_H + 7u) / 8u, 1);
+#ifdef HALOCLINE_DEV
+  if (!exp_sub) vkCmdWriteTimestamp(g_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_qpool, 1);
+#else
   vkCmdWriteTimestamp(g_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_qpool, 1);
+#endif
 }
 #ifdef HALOCLINE_DEV
 #define record_frame(t, ex, si, st, rh, dn) record_frame_ex(t, ex, si, st, rh, dn, 0, g_frame_idx)
@@ -1238,16 +1261,33 @@ static void readback_final8(uint8_t *rgb) {
   }
 }
 
-static void readback_final16_accum(float *acc_rgb) {
-  readback_img_to_staging(g_final16_img.i);
-  const uint16_t *src = (const uint16_t *)g_staging.map;
-  size_t npix = (size_t)g_W * (size_t)g_H;
-  #pragma omp parallel for
-  for (size_t i = 0; i < npix; i++) {
-    acc_rgb[3 * i + 0] += fp16_to_f32(src[4 * i + 0]);
-    acc_rgb[3 * i + 1] += fp16_to_f32(src[4 * i + 1]);
-    acc_rgb[3 * i + 2] += fp16_to_f32(src[4 * i + 2]);
+typedef struct {
+  pthread_mutex_t mu;
+  pthread_cond_t cv;
+  uint8_t *buf[2];
+  char path[2][512];
+  int ready[2], w, h, bits, stop;
+} ExpWriter;
+
+static void *exp_writer_fn(void *arg) {
+  ExpWriter *ew = (ExpWriter *)arg;
+  int slot = 0;
+  for (;;) {
+    pthread_mutex_lock(&ew->mu);
+    while (!ew->ready[slot] && !ew->stop) pthread_cond_wait(&ew->cv, &ew->mu);
+    if (!ew->ready[slot] && ew->stop) { pthread_mutex_unlock(&ew->mu); break; }
+    pthread_mutex_unlock(&ew->mu);
+    char tmp[528];
+    snprintf(tmp, sizeof tmp, "%s.tmp", ew->path[slot]);
+    write_png_rgb(tmp, ew->buf[slot], ew->w, ew->h, ew->bits);
+    rename(tmp, ew->path[slot]);
+    pthread_mutex_lock(&ew->mu);
+    ew->ready[slot] = 0;
+    pthread_cond_signal(&ew->cv);
+    pthread_mutex_unlock(&ew->mu);
+    slot ^= 1;
   }
+  return 0;
 }
 
 static int run_dev_headless(void) {
@@ -1347,8 +1387,18 @@ static int run_dev_headless(void) {
     int f0 = dev_exp_f0 >= 0 ? dev_exp_f0 : (int)(dev_from * dev_exp_fps);
     int f1 = dev_exp_f1 >= 0 ? dev_exp_f1 : (int)(dev_to * dev_exp_fps) - 1;
     size_t npix = (size_t)g_W * (size_t)g_H;
-    float *acc = (float *)malloc(npix * 3 * sizeof(float));
-    uint8_t *outb = (uint8_t *)malloc(npix * (dev_exp_bits == 16 ? 6u : 3u));
+    size_t out_sz = npix * (dev_exp_bits == 16 ? 6u : 3u);
+    ExpWriter ew;
+    memset(&ew, 0, sizeof ew);
+    pthread_mutex_init(&ew.mu, 0);
+    pthread_cond_init(&ew.cv, 0);
+    ew.buf[0] = (uint8_t *)malloc(out_sz);
+    ew.buf[1] = (uint8_t *)malloc(out_sz);
+    ew.w = g_W; ew.h = g_H; ew.bits = dev_exp_bits;
+    pthread_t wthr;
+    pthread_create(&wthr, 0, exp_writer_fn, &ew);
+
+    int slot = 0, rendered = 0;
     double t_start = now_sec();
     for (int f = f0; f <= f1; f++) {
       char pfn[512];
@@ -1356,35 +1406,71 @@ static int run_dev_headless(void) {
       struct stat st;
       if (!dev_exp_redo && stat(pfn, &st) == 0 && st.st_size > 0) continue;
       float t = (float)f / (float)dev_exp_fps;
-      memset(acc, 0, npix * 3 * sizeof(float));
-      for (int s = 0; s < dev_exp_spp; s++) {
-        g_hcur ^= 1;
+      /* GPU-side rgba32f accumulation in chunks of 8 samples; single readback on final chunk */
+      for (int s0 = 0; s0 < dev_exp_spp; s0 += 8) {
+        int s1 = s0 + 8; if (s1 > dev_exp_spp) s1 = dev_exp_spp;
         vk_begin_cmd();
-        record_frame(t, 1, s, dev_exp_spp, s == 0, s == 0);
+        for (int s = s0; s < s1; s++) {
+          g_hcur ^= 1;
+          record_frame(t, 1, s, dev_exp_spp, s == 0, s == 0);
+          g_frame_idx++;
+        }
+        if (s1 == dev_exp_spp) {
+          img_bar1(g_final16_img.i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+          VkBufferImageCopy cp = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { (uint32_t)g_W, (uint32_t)g_H, 1 } };
+          vkCmdCopyImageToBuffer(g_cmd, g_final16_img.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_staging.b, 1, &cp);
+          img_bar1(g_final16_img.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+        }
         vk_submit_wait();
-        readback_final16_accum(acc);
-        g_frame_idx++;
       }
       g_prev_time = t; g_prev_act = act_at(t);
+
+      pthread_mutex_lock(&ew.mu);
+      while (ew.ready[slot]) pthread_cond_wait(&ew.cv, &ew.mu);
+      pthread_mutex_unlock(&ew.mu);
+
+      const float *src = (const float *)g_staging.map;
+      uint8_t *outb = ew.buf[slot];
       float inv = 1.0f / (float)dev_exp_spp;
       if (dev_exp_bits == 16) {
-        #pragma omp parallel for
-        for (size_t i = 0; i < npix * 3; i++) {
-          uint16_t u = f32_to_u16_srgb(acc[i] * inv);
-          outb[2 * i] = (uint8_t)(u >> 8); outb[2 * i + 1] = (uint8_t)(u & 255);
+        #pragma omp parallel for schedule(static)
+        for (size_t i = 0; i < npix; i++) {
+          uint16_t r = f32_to_u16_srgb(src[4 * i + 0] * inv);
+          uint16_t g = f32_to_u16_srgb(src[4 * i + 1] * inv);
+          uint16_t b = f32_to_u16_srgb(src[4 * i + 2] * inv);
+          outb[6 * i + 0] = (uint8_t)(r >> 8); outb[6 * i + 1] = (uint8_t)(r & 255);
+          outb[6 * i + 2] = (uint8_t)(g >> 8); outb[6 * i + 3] = (uint8_t)(g & 255);
+          outb[6 * i + 4] = (uint8_t)(b >> 8); outb[6 * i + 5] = (uint8_t)(b & 255);
         }
       } else {
-        #pragma omp parallel for
-        for (size_t i = 0; i < npix * 3; i++) {
-          float v = acc[i] * inv; if (v < 0) v = 0; if (v > 1) v = 1;
-          outb[i] = (uint8_t)(v * 255.0f + 0.5f);
+        #pragma omp parallel for schedule(static)
+        for (size_t i = 0; i < npix; i++) {
+          for (int c = 0; c < 3; c++) {
+            float v = src[4 * i + c] * inv; if (v < 0) v = 0; if (v > 1) v = 1;
+            outb[3 * i + c] = (uint8_t)(v * 255.0f + 0.5f);
+          }
         }
       }
-      write_png_rgb(pfn, outb, g_W, g_H, dev_exp_bits);
-      fprintf(stderr, "export frame %d/%d (t=%.2fs, %dx%d, %d spp, %d-bit) elapsed %.1fs\n",
-              f, f1, t, g_W, g_H, dev_exp_spp, dev_exp_bits, now_sec() - t_start);
+      snprintf(ew.path[slot], sizeof ew.path[slot], "%s", pfn);
+      pthread_mutex_lock(&ew.mu);
+      ew.ready[slot] = 1;
+      pthread_cond_signal(&ew.cv);
+      pthread_mutex_unlock(&ew.mu);
+      slot ^= 1;
+      rendered++;
+      double el = now_sec() - t_start, spf = el / (double)rendered;
+      double eta_h = spf * (double)(f1 - f) / 3600.0;
+      fprintf(stderr, "export frame %d/%d (t=%.2fs, %dx%d, %d spp, %d-bit) elapsed %.1fs (%.2fs/f, ETA %.2fh)\n",
+              f, f1, t, g_W, g_H, dev_exp_spp, dev_exp_bits, el, spf, eta_h);
     }
-    free(acc); free(outb);
+    pthread_mutex_lock(&ew.mu);
+    ew.stop = 1;
+    pthread_cond_signal(&ew.cv);
+    pthread_mutex_unlock(&ew.mu);
+    pthread_join(wthr, 0);
+    pthread_mutex_destroy(&ew.mu);
+    pthread_cond_destroy(&ew.cv);
+    free(ew.buf[0]); free(ew.buf[1]);
   }
   return 0;
 }

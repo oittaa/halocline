@@ -16,18 +16,28 @@
 #include <sys/stat.h>
 #include <errno.h>
 
-/* ---- Minimal PNG writer (8-bit and 16-bit RGB, stored deflate blocks) ---- */
-static uint32_t png_crc_tab[256];
+/* ---- Fast PNG writer (8-bit and 16-bit RGB, stored deflate blocks, slice-by-4 CRC32 + block Adler32) ---- */
+static uint32_t png_crc_tab[4][256];
 static uint32_t png_crc(uint32_t c, const uint8_t *p, size_t n) {
-  if (!png_crc_tab[1]) {
+  if (!png_crc_tab[0][1]) {
     for (uint32_t i = 0; i < 256; i++) {
       uint32_t k = i;
       for (int j = 0; j < 8; j++) k = (k & 1) ? (0xEDB88320u ^ (k >> 1)) : (k >> 1);
-      png_crc_tab[i] = k;
+      png_crc_tab[0][i] = k;
+    }
+    for (uint32_t i = 0; i < 256; i++) {
+      uint32_t k = png_crc_tab[0][i];
+      for (int t = 1; t < 4; t++) { k = (k >> 8) ^ png_crc_tab[0][k & 255u]; png_crc_tab[t][i] = k; }
     }
   }
   c = ~c;
-  while (n--) c = png_crc_tab[(c ^ *p++) & 255u] ^ (c >> 8);
+  while (n >= 4) {
+    c ^= (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    c = png_crc_tab[3][c & 255u] ^ png_crc_tab[2][(c >> 8) & 255u]
+      ^ png_crc_tab[1][(c >> 16) & 255u] ^ png_crc_tab[0][c >> 24];
+    p += 4; n -= 4;
+  }
+  while (n--) c = png_crc_tab[0][(c ^ *p++) & 255u] ^ (c >> 8);
   return ~c;
 }
 static void png_be32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
@@ -46,26 +56,35 @@ static void write_png_rgb(const char *fn, const uint8_t *rowdata, int w, int h, 
   size_t rl = raw_row + 1;
   size_t n = rl * (size_t)h;
   size_t nb = (n + 65534) / 65535;
+  uint8_t *raw = (uint8_t *)malloc(n);
   uint8_t *z = (uint8_t *)malloc(n + nb * 5 + 6);
-  uint8_t *q = z;
+  #pragma omp parallel for schedule(static)
+  for (int r = 0; r < h; r++) {
+    uint8_t *dst = raw + (size_t)r * rl;
+    dst[0] = 0;
+    memcpy(dst + 1, rowdata + (size_t)r * raw_row, raw_row);
+  }
   uint32_t a = 1, b = 0;
+  for (size_t i = 0; i < n; ) {
+    size_t chunk = n - i; if (chunk > 5552) chunk = 5552;
+    const uint8_t *p = raw + i;
+    for (size_t j = 0; j < chunk; j++) { a += p[j]; b += a; }
+    a %= 65521u; b %= 65521u;
+    i += chunk;
+  }
+  uint8_t *q = z;
   *q++ = 0x78; *q++ = 0x01;
-  size_t i = 0;
-  while (i < n) {
+  for (size_t i = 0; i < n; ) {
     size_t k = (n - i < 65535) ? (n - i) : 65535;
     *q++ = (i + k == n) ? 1 : 0;
-    q[0] = k & 255; q[1] = (k >> 8) & 255;
-    q[2] = (~k) & 255; q[3] = ((~k) >> 8) & 255;
+    q[0] = (uint8_t)(k & 255); q[1] = (uint8_t)(k >> 8);
+    q[2] = (uint8_t)((~k) & 255); q[3] = (uint8_t)((~k) >> 8);
     q += 4;
-    for (size_t j = 0; j < k; j++, i++) {
-      size_t row = i / rl, col = i % rl;
-      uint8_t v = col ? rowdata[row * raw_row + col - 1] : 0;
-      *q++ = v;
-      a += v; if (a >= 65521) a -= 65521;
-      b += a; if (b >= 65521) b -= 65521;
-    }
+    memcpy(q, raw + i, k);
+    q += k; i += k;
   }
   png_be32(q, (b << 16) | a); q += 4;
+  free(raw);
   FILE *f = fopen(fn, "wb");
   if (!f) { free(z); return; }
   fwrite("\x89PNG\r\n\x1a\n", 1, 8, f);
