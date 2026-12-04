@@ -94,7 +94,7 @@ vec3 getCamera(float t, out vec3 ro, out vec3 ta) {
     ta = mix(vec3(tx - sw * .3, y - .8 - dr, tz), vec3(tx + 1.5, -7.2, tz), 1. - sstep(.03, .15, u6));
     cg.x = 54. + 7. * tr;
   } else if (a <= 3) {
-    float z = mix(a == 2 ? 2. : -4., a == 2 ? 52. : 56., u), sw = (a == 2 ? 3.2 : 1.4) * sin(u * 7.2), wz = a == 2 ? 1e3 : 2e3, tz = z + 16., y = a == 2 ? 1.6 * cos(u * 4.7) - 1.2 : mix(-3.6, 5.2, sstep(.28, 1., u)) + 1.1 * sin(u * 7.8);
+    float z = mix(a == 2 ? 2. : -4., a == 2 ? 52. : 56., u), sw = 1.4 * sin(u * 7.2), wz = a == 2 ? 1e3 : 2e3, tz = z + 16., y = a == 2 ? 1.6 * cos(u * 4.7) - 1.2 : mix(-3.6, 5.2, sstep(.28, 1., u)) + 1.1 * sin(u * 7.8);
     ro = vec3(actX(a, z) + sw, y, wz + z); ta = vec3(actX(a, tz) - sw * .3, a == 2 ? y - .5 + 1.2 * sin(u * PI) : mix(-6.5, .2, sstep(.35, 1., u)), wz + tz); if (a == 2) cg.x = 48.;
   } else if (a == 4) {
     float ag = mix(-2.25, .85, sstep(0., .82, u)), rd = mix(14.2, 6.8, sstep(0., .88, u));

@@ -30,7 +30,7 @@ vec3 caust(vec3 p) {
   return c * (gA == 4 ? (exp(-dot(pr, pr) / 290.) * .75 + .25) * exp(-d * .028) * vec3(.75,1.1,1.2) : vec3(exp(-d * .04) * sstep(0., .8, d) * 1.2));
 }
 vec3 act4J(int k) { float fk = float(k), a = mix(.6, 3.5, sat((gT - 120.) / 18.)) + fk + .3 * sin(gT * .2 + fk * 2.), r = 2.5 + 2.2 * fk; return vec3(cos(a) * r, 4. + .4 * sin(gT * .5 + fk), 3e3 + sin(a) * r); }
-vec3 act2J(int k) { float fk = float(k); return vec3(((k & 1) == 0 ? 1. : -1.) * (1.2 + fk * 1.1) + sin(gT * .45 + fk), .8 * cos(gT * .55 + fk * 2.), 1018. + fk * 7.2); }
+vec3 act2J(int k) { float fk = float(k), z = 18. + fk * 7.2; return vec3(actX(2, z) + ((k & 1) == 0 ? -5.5 : 5.5) + .6 * sin(gT * .45 + fk), 1.6 + .6 * cos(gT * .55 + fk * 2.), 1e3 + z); }
 vec3 act2S(float z) { return vec3(actX(2, z) + 3.8 * sin(z * .18 - gT * .6), .15 + 2.2 * cos(z * .14 - gT * .5), 1e3 + z); }
 vec3 lRv(float z) { return vec3(actX(3, z) + .85 * sin(z * .145 + .6) + 6.5 * sstep(85., 165., z), 2.2 + 1.25 * sstep(12., 105., z), -14.55 - .024 * (z + 10.) - 4.2 * sstep(65., 165., z)); }
 float lvM(vec2 wp) { vec4 w1 = n3(vec3(wp, .2)); return pow(n3(vec3(wp * 2. + w1.rg * .9, .5 - gT * .02)).b, 3.) * (.45 + 1.1 * w1.r); }
@@ -78,7 +78,7 @@ vec3 evalDyn(vec3 p, vec3 n, vec3 V, float r) {
   if (gA == 2 || gA == 4) {
     bool ab = gA == 4 && p.y >= -.3, m2 = gA == 2 || ab;
     for (int k = 0; k < (gA == 2 ? 6 : ab ? 2 : 4); k++) {
-      float fk = float(k); vec3 L = (gA == 2 ? (k < 5 ? act2J(k) : act2S(clamp(p.z - 1e3, 38., 72.))) : ab ? act4J(k) : vec3(-2. - fk * 3., -4., 3000. + mod(fk * 3.5, 8.))) - p;
+      float fk = float(k); vec3 L = (gA == 2 ? (k < 5 ? act2J(k) : act2S(clamp(p.z - 1e3, 56., 84.))) : ab ? act4J(k) : vec3(-2. - fk * 3., -4., 3000. + mod(fk * 3.5, 8.))) - p;
       float d2 = dot(L, L) + 1.8; acc += ptL(n, V, r, L * inversesqrt(d2), (k & 1) == 0 ? vec3(.1,1.2,1.5) : m2 ? vec3(1.2,.3,1.1) : vec3(1.3,1,.4), (m2 ? 28. : 18.) / (d2 * (1. + .04 * sqrt(d2))));
     }
     if (ab) {
@@ -168,11 +168,11 @@ vec4 marchCr(vec3 ro, vec3 rd, float maxT) {
   vec3 acc = vec3(0); float tr = 1., jit = rnd(), bs = syncVal(3u, gT), t0, t1;
   for (int k = 0; k < (gA == 5 ? 6 : 8); k++) {
     int kd = gA == 5 ? 2 : gA == 4 ? (k < 2 ? 0 : 4) : k < 5 ? 0 : k < 7 ? 1 : 3; if (kd == 4 && ro.y <= -.2 && rd.y <= 0.) continue;
-    bool ev = (k & 1) == 0; float fk = float(k), ph = fk * 1.4, sc = kd == 2 ? 1. : kd == 1 ? 1.6 : (gA == 2 && k < 3 ? 2.1 : 1.4), az = 14. + fk * 6.5, ag = .2 + (fk - 2.) * 1.05;
+    bool ev = (k & 1) == 0; float fk = float(k), ph = fk * 1.4, sc = kd == 2 ? 1. : kd == 1 ? 1.6 : (gA == 2 && k < 3 ? 2.1 : 1.4), az = kd == 1 ? (k == 5 ? 34. : 54.) : 14. + fk * 6.5, ag = .2 + (fk - 2.) * 1.05;
     vec2 rD = vec2(cos(ag), sin(ag)), fx = vec2(0,3e3) + rD * 21.;
     vec3 c = kd == 2 ? vec3(actX(5, az) + (ev ? -2.5 : 2.5) + .8 * sin(gT * .6 + fk), -7. + .4 * fk + .6 * cos(gT * .8 + fk), 4e3 + az)
-           : kd == 1 ? vec3((k == 5 ? -2.5 : 3.) + sin(gT * .5 + fk), -.5 + .8 * sin(gT * .6 + fk), k == 5 ? 1034. : 1050.)
-           : kd == 3 ? vec3(0,-1,1056) : kd == 4 ? vec3(fx.x, 3.5, fx.y) : (gA == 2 ? act2J(k) : act4J(k));
+           : kd == 1 ? vec3(actX(2, az) + (k == 5 ? 4.2 : -4.2) + .6 * sin(gT * .5 + fk), -.2 + .7 * sin(gT * .6 + fk), 1e3 + az)
+           : kd == 3 ? vec3(0,-1,1070) : kd == 4 ? vec3(fx.x, 3.5, fx.y) : (gA == 2 ? act2J(k) : act4J(k));
     if (hitSph(ro, rd, kd == 0 ? c - vec3(0, sc, 0) : c, kd == 0 ? 2.4 * sc : kd == 3 ? 24. : kd == 4 ? 4. : 2.3, maxT, t0, t1)) {
       int st = kd == 3 ? 22 : kd == 4 ? 12 : 18; float dt = (t1 - t0) / float(st);
       for (int i = 0; i < st; i++) {
@@ -189,7 +189,7 @@ vec4 marchCr(vec3 ro, vec3 rd, float maxT) {
           d = vec4(vec3(.1,.5,.9) * sh + thinFilm(.3 + ax * .6) * wR * 1.6 + vec3(1.2,.2,.1) * hrt * 1.4, sat(sh * .9 + wR * .7 + hrt));
         } else if (kd == 3) {
           float lz = p.z - 1e3; vec2 rX = p.xy - act2S(lz).xy;
-          if (lz > 38. && lz < 74. && length(rX) < 4.5) {
+          if (lz > 56. && lz < 86. && length(rX) < 4.5) {
             float bp = length(vec3(rX, (fract(lz * 1.1 - gT * .7) - .5) * .7)), nS = exp(-abs(bp - .4) * 18.), nC = exp(-bp * 7.), ct = exp(-(abs(rX.x - .4 * sin(rX.y + gT)) * 6. + abs(sin(lz * 8.5)) * 3.)) * sstep(-5., -.4, rX.y) * sstep(.2, -.2, rX.y);
             d = vec4((mix(vec3(.1,.7,1.4), vec3(1.2,.2,.9), .5 + .5 * sin(lz * .3 - gT)) * (nS + ct * .5) + vec3(1.4,.8,.2) * nC) * .6, sat(nS * .3 + nC * .4 + ct * .2));
           }
@@ -238,7 +238,7 @@ vec4 marchAt(vec3 ro, vec3 rd, float maxT) {
       if (p.y < 0. && traceShadow(p, gSD, 60.) > .5)
         sc += gSC * exp(-gSg * (-p.y / sY + s)) * (.45 + .65 * n3(p * .055 + vec3(0, gT * .025, 0)).r) * ph * dt * .007 * (.05 + pow(textureLod(uCaustic, (p.xz + gSD.xz * (p.y / sY)) * .08, 0.).g, 1.8) * 1.4);
     } else if (gA == 2) {
-      float lz = p.z - 1e3; int k = i % 6; vec3 L = (k < 5 ? act2J(k) : act2S(clamp(lz, 38., 74.))) - p; float bD = dot(L, L);
+      float lz = p.z - 1e3; int k = i % 6; vec3 L = (k < 5 ? act2J(k) : act2S(clamp(lz, 56., 84.))) - p; float bD = dot(L, L);
       if (bD < 260.) { float d = sqrt(bD + 1.6); if (traceShadow(p, L / d, max(d - 1.4, .2)) > .5) sc += ((k & 1) == 0 ? vec3(.1,.9,1.4) : vec3(1.2,.2,1.1)) * (exp(-d * .2) / (1. + bD * .08)) * (hgPhase(dot(rd, L / d), .7) + .08) * ext * dt * .2; }
       vec4 pv = textureLod(uPlume3D, p * .07 - vec3(.02,-.01,.03) * gT, 0.); vec2 wq = vec2((p.x - actX(2, lz)) * .1, (p.y + 1.2) * .2);
       sc += vec3(.08,.6,1.3) * pow(sstep(.5, .9, pv.r * .7 + pv.g * .6), 3.) * exp(-dot(wq, wq) * 1.6) * ext * dt * .012;
