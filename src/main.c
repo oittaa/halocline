@@ -1360,9 +1360,9 @@ int main(int argc, char **argv) {
 
 #ifdef HALOCLINE_DEV
   if (g_headless) _exit(run_dev_headless());
-  double t_from = dev_from, t_to = dev_to;
+  double t_from = dev_from, t_to = (dev_to >= (float)SONG_SEC && !dev_loop) ? (double)SONG_SEC + 2.0 : (double)dev_to;
 #else
-  double t_from = 0.0, t_to = (double)SONG_SEC;
+  double t_from = 0.0, t_to = (double)SONG_SEC + 2.0;
 #endif
 
   audio_start(t_from);

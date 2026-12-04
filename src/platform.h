@@ -155,9 +155,9 @@ static void *audio_thread_fn(void *arg) {
     } else {
       if (a_cur + n > AUDIO_NFR) n = AUDIO_NFR - a_cur;
       r = snd_pcm_writei(a_pcm, audio_pcm16 + 2 * a_cur, (snd_pcm_uframes_t)n);
-      if (r > 0) a_cur += (int)r;
     }
     if (r < 0) { snd_pcm_recover(a_pcm, (int)r, 1); continue; }
+    if (!g_paused) a_cur += (int)r;
     snd_pcm_sframes_t del = 0;
     if (snd_pcm_delay(a_pcm, &del) < 0) del = 0;
     a_seq++; __sync_synchronize();
