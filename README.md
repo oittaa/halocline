@@ -1,13 +1,14 @@
 # HALOCLINE
 
-A 64k intro for Linux — **61,566 bytes** (`build/halocline`).  
-Vulkan 1.4 hardware ray tracing (`VK_KHR_ray_query`, `VK_KHR_acceleration_structure`), online-trained Tensor Core Neural Radiance Cache (`VK_NV_cooperative_vector`), live GPU photon-splatted spectral caustics, volumetric hydrothermal plumes, translucent bioluminescent organisms, and a 3-minute 128 BPM cinematic melodic techno procedural soundtrack.
+A 64k intro for Linux — **65,520 bytes** (`build/halocline`, 16 bytes free under 64 KiB).  
+Vulkan 1.4 hardware ray tracing (`VK_KHR_ray_query`, `VK_KHR_acceleration_structure`), online-trained Tensor Core Neural Radiance Cache (`VK_NV_cooperative_vector`), high-RAM procedural world precomputation (hydraulically eroded terrains, L3-SDF hero sculptures, Catmull-Clark Arctic Terns, 4K PBR material atlas, 2K live GPU photon-splatted spectral caustics, and fluid/physics bakes), volumetric hydrothermal plumes, bioluminescent abyssal fauna, and a 3-minute 25-track 128 BPM procedural psychill / psy-dub / orchestral soundtrack (*Shpongle Reef*).
 
 ## Requirements
 
-- Ubuntu 26.04 x86-64 with X11 / XWayland and ALSA / PipeWire
-- NVIDIA RTX GPU with Vulkan 1.3/1.4 (`VK_KHR_ray_query`, `VK_KHR_acceleration_structure`, `VK_NV_cooperative_vector`) — calibrated for **RTX 4080 SUPER** + **Ryzen 7 9800X3D**
-- Standard Ubuntu runtime libraries: `libvulkan1`, `libshaderc1`, `libfreetype6`, `libx11-6`, `libasound2`, `xz-utils`
+- **OS**: Built and tested for **Ubuntu 26.04 LTS (x86-64)** with X11 / XWayland and ALSA / PipeWire.
+- **GPU**: **Recent NVIDIA RTX GPU required** with up-to-date proprietary NVIDIA Vulkan 1.4 drivers supporting hardware ray tracing (`VK_KHR_ray_query`, `VK_KHR_acceleration_structure`) and Tensor Core cooperative vectors (`VK_NV_cooperative_vector`). Won't run on non-NVIDIA GPUs or older pre-RTX cards; calibrated for 60 fps @ 1080p on an **RTX 4080 SUPER** + **Ryzen 7 9800X3D** (automatic per-act render scaling helps keep other RTX cards smooth).
+- **No external asset or texture packs**: Everything — all 3D geometry, 4K PBR textures, caustics, volumetric plumes, shaders, and the full 3-minute soundtrack — is 100% procedurally synthesized at startup from the single 64 KiB executable.
+- **Standard Ubuntu system libraries only**: Only links against `libc` and dynamically loads standard Ubuntu packages (`libvulkan1`, `libshaderc1`, `libfreetype6`, `libx11-6`, `libasound2t64`, `xz-utils`, and the standard `fonts-urw-base35` Palatino font `P052-Roman.otf` for the title overlay). Nothing exotic needs to be installed beyond a normal Ubuntu desktop with NVIDIA Vulkan drivers and `libshaderc1`.
 
 ## Run
 
@@ -15,41 +16,49 @@ Vulkan 1.4 hardware ray tracing (`VK_KHR_ray_query`, `VK_KHR_acceleration_struct
 ./build/halocline
 ```
 
-Preload takes ~7.5 seconds (parallel GLSL->SPIR-V compilation via `libshaderc.so.1`, 16-thread OpenMP soundtrack synthesis, Palatino SDF atlas rasterization via `libfreetype.so.6`, procedural mesh/BLAS/TLAS construction, 3D volume bakes, Tensor Core NRC warm-up, and per-act GPU timing probe).  
+Preload takes ~40 seconds:
+- Parallel GLSL → SPIR-V compilation via `libshaderc.so.1`
+- 16-thread OpenMP synthesis of the 180 s 48 kHz stereo soundtrack (`score.h` / `synth.h`)
+- Palatino SDF font atlas rasterization via `libfreetype.so.6`
+- Procedural mesh, BLAS, and TLAS generation (768²/640² eroded terrains, 272³–320³ L3-SDF arches & icebergs, Level-2 Catmull-Clark Arctic Terns, high-resolution hero manta rays & narwhals)
+- 4096×4096 PBR material texture array synthesis, 2048×2048 spectral caustic photon splatting, 3D volume/plume bakes, and 48-frame fluid/physics loops
+- Tensor Core NRC per-act pre-warm and GPU timing probe
+
+Playback runs 180.0 s followed by a 2.0 s black hold and clean exit.  
 `Esc` / `Q` quits, `Space` pauses.
 
-### Real-time Performance (RTX 4080 SUPER @ 1920×1080)
+### Real-time Performance (RTX 4080 SUPER @ 1920×1080, `-s 1.0`)
 
-All seven acts stay comfortably below the 16.7 ms 60 fps budget at native 1080p:
-- **Act I PHOTIC (0–30 s)**: mean 10.22 ms / max 13.06 ms
-- **Act II PELAGIA (30–60 s)**: mean 10.70 ms / max 13.40 ms
-- **Act III TWILIGHT (60–90 s)**: mean 8.61 ms / max 9.15 ms
-- **Act IV MAGMA (90–120 s)**: mean 7.49 ms / max 8.10 ms
-- **Act V HALOCLINE (120–142.5 s)**: mean 5.68 ms / max 5.90 ms
-- **Act VI CRYOSPHERE (142.5–168.75 s)**: mean 9.31 ms / max 9.97 ms
-- **Act VII EMERGENCE (168.75–180 s)**: mean 4.68 ms / max 4.72 ms
+All seven acts stay below the 16.67 ms 60 fps budget at native 1080p (`0/10,800` NaN/Inf, `0` flash spikes):
+- **Act I PHOTIC (0–30 s)**: mean 13.06 ms / max 13.40 ms
+- **Act II PELAGIA (30–60 s)**: mean 11.97 ms / max 13.28 ms
+- **Act III TWILIGHT (60–90 s)**: mean 12.20 ms / max 13.31 ms
+- **Act IV MAGMA (90–120 s)**: mean 11.98 ms / max 12.83 ms
+- **Act V HALOCLINE (120–142.5 s)**: mean 13.12 ms / max 14.10 ms
+- **Act VI CRYOSPHERE (142.5–168.75 s)**: mean 13.93 ms / max 15.50 ms
+- **Act VII EMERGENCE (168.75–180 s)**: mean 12.36 ms / max 12.45 ms
 
-At startup, `probe_acts()` measures each act and automatically spends GPU headroom on supersampling (up to `1.75×` on lighter acts) so the GPU stays productively loaded while maintaining smooth 60+ fps.
+At startup, the per-act GPU timing probe adjusts render scale (`0.75×`–`1.25×`, with live EMA fallback down to `0.625×`) so different GPUs maintain smooth 60+ fps.
 
 ## Build
 
 ```bash
 make dev        # build/halocline_dev (full CLI, export, diagnostics)
-make release    # build/halocline (packed <= 65,536-byte xz shell dropper)
+make release    # build/halocline (<= 65,536-byte raw LZMA1 + x86 BCJ xz shell dropper)
 make synth_test # build/synth_test (standalone soundtrack WAV renderer & report)
+make test       # build dev and run full 180s 1080p GPU timing sweep
 ```
 
 ## Dev Build & Diagnostics
 
 ```bash
-./build/halocline_dev -w                         # windowed 1920x1080
-./build/halocline_dev -w --act 3 --loop          # loop Act IV (Magma)
-./build/halocline_dev -w --from 120 --to 142.5   # play custom time range (Left/Right arrows seek +-5s)
-./build/halocline_dev --sweep --size 1920x1080   # full 180s GPU timing sweep
-./build/halocline_dev --nancheck 0 180           # GPU NaN/Inf check across all 10,800 frames
-./build/halocline_dev --lumacheck 0 180          # GPU flash/strobe check across all 10,800 frames
-./build/halocline_dev --shot 7 --shot 128        # render 1080p PNG stills
-./build/halocline_dev -w --nrc-dream             # visualize raw Tensor Core NRC indirect radiance
+./build/halocline_dev -w                                 # windowed 1920x1080
+./build/halocline_dev -w --act 3 --loop                  # loop Act IV (Magma)
+./build/halocline_dev -w --from 120 --to 142.5           # play custom time range (Left/Right seek +-5s)
+./build/halocline_dev --sweep --size 1920x1080 -s 1.0    # full 180s native 1080p GPU timing sweep
+./build/halocline_dev --nancheck 0 180 --lumacheck 0 180 # NaN/Inf & flash check across all 10,800 frames
+./build/halocline_dev --shot 42 --shot 158               # render 1080p PNG stills
+./build/halocline_dev -w --nrc-dream                     # visualize raw Tensor Core NRC indirect radiance
 ```
 
 ## 4K60 YouTube Video Export
