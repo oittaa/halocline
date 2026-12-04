@@ -4,11 +4,11 @@ layout(local_size_x = 64) in;
 float gT; uint gH; vec3 gC;
 void rot2(inout float a, inout float b, float g) { float c = cos(g), s = sin(g), t = a * c - b * s; b = a * s + b * c; a = t; }
 uint dynMid(bool isB, uint k) { return k == 0u ? (isB ? 51u : 31u) : (isB ? 61u : 53u) + k; }
-vec3 pushCam(vec3 p, float d) { vec3 v = p - gC; float l = length(v); return l < d ? p + normalize(v + vec3(0,.01,1)) * (d - l) : p; }
+vec3 pushCam(vec3 p, float d) { vec3 v = p - gC; float l = length(v); return l < d ? p + normalize(v + vec3(0,1e-5,0)) * (d - l) : p; }
 
 /* Act 5 Cleared Narwhals (smooth high-inertia hydrodynamic arcs, >= 2.0m ice clearance!) */
 vec3 narPos(uint k, float t) {
-  const vec4 pA[3] = vec4[3](vec4(15.2,.35,.22,0), vec4(21.6,.4,.2,2.67), vec4(12.4,.35,.25,2.3));
+  const vec4 pA[3] = vec4[3](vec4(18.2,.35,.22,0), vec4(23.2,.4,.2,2.67), vec4(15.8,.35,.25,2.3));
   const vec4 pB[3] = vec4[3](vec4(2.,.7,.22,.15), vec4(2.,.75,.2,2.4), vec4(2.,.65,.25,-1.1));
   const vec4 pC[3] = vec4[3](vec4(-8.15,.5,-.72,2.1), vec4(-6.85,.4,-1.38,2.25), vec4(-9.95,.45,-.32,2.65));
   const float asd[3] = float[3](-3.5, 3.5, 2.);
@@ -19,22 +19,20 @@ vec3 narPos(uint k, float t) {
   float ny = c.x + c.y * (k == 1u ? cos(dt0 * .3 + 1.7) : sin(dt0 * .3 + (k == 0u ? .4 : 2.8))) + c.z * dip + ow * c.w;
   return vec3(nx, clamp(ny, -12.4, -4.5), 4e3 + nz);
 }
-void bank(vec3 v0, vec3 v1, float k, float m, out vec3 fw, out vec3 up) { fw = normalize(v0 + v1); vec3 r = normalize(cross(vec3(0,1,0), fw)); up = vec3(0,1,0) + r * clamp(dot(v1 - v0, r) * k, -m, m); }
-void narPose(uint k, out vec3 pos, out vec3 fwd, out vec3 uV, out float yR, out float bk) {
-  pos = narPos(k, gT); vec3 v0 = normalize(pos - narPos(k, gT - .5)), v1 = normalize(narPos(k, gT + .5) - pos);
-  fwd = normalize(v0 + v1); vec3 r0 = normalize(cross(vec3(0,1,0), fwd));
-  yR = dot(v1 - v0, r0) * 2.; bk = clamp(yR * .75, -.25, .25); uV = vec3(0,1,0) + r0 * bk;
+float bank(vec3 v0, vec3 v1, float k, float m, out vec3 fw, out vec3 up) { fw = normalize(v0 + v1); vec3 r = normalize(cross(vec3(0,1,0), fw)); float d = dot(v1 - v0, r); up = vec3(0,1,0) + r * clamp(d * k, -m, m); return d; }
+void narPose(uint k, out vec3 pos, out vec3 fwd, out vec3 uV, out float yR) {
+  pos = narPos(k, gT); yR = bank(normalize(pos - narPos(k, gT - .5)), normalize(narPos(k, gT + .5) - pos), 1.5, .25, fwd, uV) * 2.;
 }
 vec2 narSp(float z, uint k, float yR) {
   float fk = float(k), ph = (3. + fk * .3) * gT + .35 + fk * 2.1, ef = .8 + .3 * sin(gT * (.7 + .14 * fk) + fk * 2.), z4 = .45 - min(z, .45), sB = sat(z4 / 3.45), sT = sat((.75 - min(z, .75)) / 3.75);
   return vec2(clamp(yR * .8, -.35, .35) * sT * sT, ef * .64 * sB * sB * (.42 + .58 * sB) * sin(ph - .88 * z4) - .036 * ef * sin(ph) * (z + .25));
 }
-vec3 skinV(bool isB, vec3 p, vec2 uv, uint k, float yR, float bk) {
-  float fk = float(k);
+vec3 skinV(bool isB, vec3 p, vec2 uv, uint k, float yR) {
+  float fk = float(k), ba = clamp(yR * .12, -.04, .04);
   if (!isB) {
     if (abs(uv.y + 2.) < .5) p.z = 2. + (p.z - 2.) * (1.06 - fk * .13); else p.xy *= 1.04 - fk * .05;
     vec2 c0 = narSp(p.z, k, yR), dc = (narSp(p.z + .05, k, yR) - c0) * 20.;
-    vec3 Ts = normalize(vec3(dc, 1)), Rs = normalize(cross(vec3(sin(bk * .16), cos(bk * .16), 0), Ts)); return vec3(c0, p.z) + Rs * p.x + cross(Ts, Rs) * p.y;
+    vec3 Ts = normalize(vec3(dc, 1)), Rs = normalize(cross(vec3(sin(ba), cos(ba), 0), Ts)); return vec3(c0, p.z) + Rs * p.x + cross(Ts, Rs) * p.y;
   }
   float u = fract(gT / (2. + fk * .1) + fk * .25), fE = sstep(0., .1, u) * sstep(.75, .65, u), st = cos(u * 26.), sv = -sin(u * 26.), ax = abs(p.x), ww = sstep(.02, .16, uv.x) * sstep(.1, .2, ax);
   if (ww > 0.) {
@@ -54,13 +52,13 @@ vec3 mantaP(uint k, float t) {
   return vec3(actX(0, z) + (4. + sin(fk * 2.)) * sin(t * (.22 + .03 * fk) + fk * 1.4), -6.5 - 1.1 * f3 + .8 * sin(t * (.3 + .04 * fk) + fk * 2.) - dot(exp(-ad * ad), vec2(1)), z);
 }
 vec3 fishP(uint fi, float t, vec3 r) {
-  int sc = int(fi & 3u); float fs = float(sc), sz = 1.5 + fs * 23., th = float(fi) * .01 + t * (.4 + .1 * r.x) + fs * 1.6, ph = r.y * TAU + t * (.7 + .2 * r.z) + th * 2., cr = 3. + 2. * r.z + (.6 + r.x) * cos(ph);
-  vec3 p = vec3(actX(0, sz) + ((sc & 1) == 0 ? 1.5 : -1.8) + cr * cos(th) * .9, clamp(-6. - float(sc == 3) * 3. + sin(ph) * .7, -11.5, -2.), sz + cr * sin(th));
-  vec3 ms = vec3(1,1.6,1); for (uint mk = 0u; mk < 6u; mk++) { vec3 dv = (p - mantaP(mk, t)) * ms; float dl = length(dv); if (dl < 4.5) p += normalize(dv + vec3(0,.01,1)) * (4.5 - dl) / ms; }
-  p.y = min(p.y, -1.6); return pushCam(p, 5.5);
+  int sc = int(fi & 3u); float fs = float(sc), sz = 5.5 + fs * 6. + t * 1.5, th = float(fi) * .01 + t * (.4 + .1 * r.x) + fs * 1.6, ph = r.y * TAU + t * (.7 + .2 * r.z) + th * 2., cr = 2.6 + 1.8 * r.z + (.6 + r.x) * cos(ph);
+  vec3 p = vec3(actX(0, sz) + ((sc & 1) == 0 ? 1.8 : -2.) + cr * cos(th) * .85, -6.2 - .8 * fs - 4. * sstep(64., 92., sz) + sin(ph) * (.4 + 1.6 * r.x), sz + cr * sin(th));
+  vec3 ms = vec3(1,1.6,1); for (uint mk = 0u; mk < 6u; mk++) { vec3 dv = (p - mantaP(mk, t)) * ms; p += dv * max(4.5 - sqrt(dot(dv, dv) + 1.5), 0.) * .2 / ms; }
+  p.y = min(p.y, -1.6); return p;
 }
 vec3 squidP(uint i, float t) {
-  float fi = float(i), a0 = t * .28 + fi * 2.1, sz = 12.6 + 1.667 * (t - 60.) + fi * 3.5 + .6 * sin(a0), sd = sstep(41., 54., sz);
+  float fi = float(i), a0 = t * .28 + fi * 2.1, sz = 16.5 + 1.667 * (t - 60.) + fi * 3.5 + .6 * sin(a0), sd = sstep(41., 54., sz);
   float wv = 1.4 * cos((sz - 18.) * .436) * (1. - sd) - 1.8 * exp(-pow((sz - 34.) * .14, 2.));
   return vec3(actX(2, sz) + wv + (fi - 1.) * 1.1 + .35 * cos(a0) + 5.8 * sd, -2.4 + (fi - 1.) * .65 + .35 * sin(t * .32 + fi) - 5.2 * sd, 1e3 + sz);
 }
@@ -76,10 +74,10 @@ void main() {
   if (abs(pc.p2 - 2.) < .5 || abs(pc.p2 - 4.) < .5) {
     bool isB = pc.p2 > 3.; uint vc = gRange[isB ? 51u : 31u].z; if (vc == 0u || i >= vc * (isB ? 4u : 3u)) return;
     uint k = i / vc, vi = i - k * vc, lv = gRange[dynMid(isB, k)].x + vi; GeoVert gv = gVerts[isB ? lv : syncRaw[gH + 30u] + vi];
-    vec3 rp = isB ? gv.col_mat.rgb : gv.p_ux.xyz, rn = normalize(gv.n_uy.xyz + vec3(0,1e-6,0)), np, nf, nu; float yr = 0., bk = 0.;
+    vec3 rp = isB ? gv.col_mat.rgb : gv.p_ux.xyz, rn = normalize(gv.n_uy.xyz + vec3(0,1e-6,0)), np, nf, nu; float yr = 0.;
     if (isB && 49151u - i >= 36864u) { uint sl = 49151u - i; if (boids[sl].w == 0.) boids[sl] = vec4(rn, 1); else rn = boids[sl].xyz; }
-    if (!isB) narPose(k, np, nf, nu, yr, bk);
-    vec2 uv = vec2(gv.p_ux.w, gv.n_uy.w); vec3 b1 = orthoT(rn), b2 = cross(rn, b1), d0 = skinV(isB, rp, uv, k, yr, bk), cr = cross(skinV(isB, rp + b1 * .004, uv, k, yr, bk) - d0, skinV(isB, rp + b2 * .004, uv, k, yr, bk) - d0);
+    if (!isB) narPose(k, np, nf, nu, yr);
+    vec2 uv = vec2(gv.p_ux.w, gv.n_uy.w); vec3 b1 = orthoT(rn), b2 = cross(rn, b1), d0 = skinV(isB, rp, uv, k, yr), cr = cross(skinV(isB, rp + b1 * .004, uv, k, yr) - d0, skinV(isB, rp + b2 * .004, uv, k, yr) - d0);
     gVerts[lv].p_ux = vec4(d0, uv.x); gVerts[lv].n_uy = vec4(length(cr) > 1e-9 ? normalize(cr) : rn, uv.y); if (!isB) gVerts[lv].col_mat = gv.col_mat; return;
   }
   if ((abs(pc.p2 - 3.) < .5 || abs(pc.p2 - 1.) < .25) && i < pc.n_dyn) {
@@ -118,7 +116,7 @@ void main() {
     float pl = 1. + .1 * sin(gT * 2. + fi * 2.), s = .85 - fi * .07;
     p = squidP(i, gT); bank(normalize(p - squidP(i, gT - .65)), normalize(squidP(i, gT + .65) - p), 1.8, .35, fw, up); sc = vec3(s * pl, s * pl, s / sqrt(pl)); mid = 32u; sd = i + 40u; ao = 18u;
   } else if (act == 5 && i < 3u) {
-    float yr, bk; narPose(i, p, fw, up, yr, bk); sc = vec3(1.1 - fi * .1); mid = dynMid(false, i); sd = i + 30u; ao = i == 0u ? 6u : 24u + i * 2u;
+    float yr; narPose(i, p, fw, up, yr); sc = vec3(1.1 - fi * .1); mid = dynMid(false, i); sd = i + 30u; ao = i == 0u ? 6u : 24u + i * 2u;
   } else if (act == 6 && i < 16u) {
     p = pushCam(birdP(i, gT), 28.); fw = normalize(birdP(i, gT + .1) - p + vec3(1e-5,0,0)); up = U + normalize(cross(U, fw) + vec3(1e-4,0,0)) * (i == 1u ? .4 : -.4);
     uint bv = i & 3u; sc = vec3(.9 + .18 * rnd.z); mid = dynMid(true, bv); sd = (i + 50u) & 1023u; ao = bv == 0u ? 20u : 134u + bv * 2u;
