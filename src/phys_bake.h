@@ -51,7 +51,7 @@ static void dev_narwhal_pos(uint32_t k, float t, float *ox, float *oy, float *oz
   float cz = 4.0f + 48.0f * (0.70f * tu + 0.30f * mg_smooth(0.0f, 1.0f, u)), dt0 = t - 146.0f;
   float nz = k == 0u ? (cz + 15.2f + 0.35f * sinf(dt0 * 0.22f))
            : (k == 1u ? (cz + 21.6f + 0.40f * sinf(dt0 * 0.20f + 2.67f))
-                      : (cz +  9.8f + 0.35f * sinf(dt0 * 0.25f + 2.3f)));
+                      : (cz + 12.4f + 0.35f * sinf(dt0 * 0.25f + 2.3f)));
   float d0 = (nz - 16.0f) / 5.8f, d1 = (nz - 31.0f) / 6.0f, d2 = (nz - 45.0f) / 6.2f;
   float dip = expf(-d0 * d0) + expf(-d1 * d1) + expf(-d2 * d2), ow = mg_smooth(50.5f, 59.5f, nz);
   float cx = 4.5f * sinf(nz * 0.048f) - 1.5f * cosf(nz * 0.09f), nx, ny;

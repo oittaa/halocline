@@ -3,9 +3,9 @@ layout(local_size_x = 8, local_size_y = 8) in;
 void main() {
   ivec2 px = ivec2(gl_GlobalInvocationID.xy); if (px.x >= int(pc.w) || px.y >= int(pc.h)) return;
   vec2 iR = 1. / vec2(pc.w, pc.h), uv = (vec2(px) + .5) * iR; vec4 ctr = textureLod(uTAA, uv, 0.);
-  vec3 ro, ta, o = ctr.rgb, lW = vec3(.2,.7,.07), cg = getCamera(pc.time, ro, ta); float dp = max(abs(ctr.a), .2), coc = sat(abs(dp - cg.y) / max(dp, 1.5) * cg.z * 18.);
+  vec3 ro, ta, o = ctr.rgb, lW = vec3(.2,.7,.07), cg = getCamera(pc.time, ro, ta); float dp = max(abs(ctr.a), .2), coc = sat(abs(dp - cg.y) / max(dp, 9.) * cg.z * 18.);
   if (coc > .04) {
-    float rP = coc * 10. * float(pc.h) / 1080., wS = 1., ld = clamp(log2(max(rP * .5, 1.)), 0., 3.); vec3 sm = o;
+    float rP = coc * 10. * float(pc.h) / 1080., wS = 1., ld = clamp(log2(max(rP * .45, 1.)), 0., 3.); vec3 sm = o;
     for (int i = 1; i <= 16; i++) {
       float r = sqrt(float(i) * .0625) * rP, a = float(i) * 2.4 + float(pc.frame & 7u);
       vec4 s = textureLod(uTAA, clamp(uv + vec2(cos(a), sin(a)) * r * iR, .002, .998), ld);

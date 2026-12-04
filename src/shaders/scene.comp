@@ -136,14 +136,13 @@ vec3 shadeHit(HitInfo h, vec3 rd) {
   else if (m == 6) { alb = mix(vec3(.9,1,1), hs < .6 ? vec3(.05,.3,.5) : vec3(.8,.3,.1), sstep(.1, .6, sin(h.uv.y * TAU))); met = .8; }
   else if (m == 7) {
     bool bt = h.col.r > .5; float ax = abs(h.uv.x - .5) * 2., bB = step(h.col.b, .18), u = h.uv.y; vec2 d1 = n3(vec3(h.uv * 5.5, hs)).rg;
-    vec4 mk = bump4(N, h.uv * vec2(10,8), .35, 0.); rgh = mix(.2, .45, mk.b); sss = .25 * sstep(.7, 1., ax) * bB; sssC = vec3(.15,.5,.65);
-    float sm = sstep(.48, .66, d1.y * .7 + mk.a * .4) * sstep(.3, .1, abs(u - .6)) * sstep(.75, .2, ax);
-    float ch = sstep(.32, .18, abs(ax - .36)) * sstep(.26 - ax * .22, .12 - ax * .22, abs(u - .28 + ax * .14 + (d1.x - .5) * .08)) * bB;
-    float gL = sstep(.12, .05, abs(ax - .18)) * sstep(.2, .12, abs(u - .3)) * sstep(.15, .65, sin(u * 68. - ax * 12.));
-    vec3 dk = vec3(.01,.02,.04);
-    alb = bt ? mix(mix(vec3(.9), vec3(.6,.7,.75), ax * .65 + d1.x * .35), dk, sat(sstep(.5, .8, u + ax * .4 + (d1.x - .5) * .1) + sstep(.65, .9, ax) * .85 + gL + sm * .9) * .95)
-             : mix(dk * (.8 + 3.5 * d1.x * mk.b + mk.a), vec3(.9) * (.85 + .2 * d1.x), sat(ch + sm * .6 * bB));
-    em = bt ? alb * cs * sssC * .4 : vec3(0);
+    vec4 mk = bump4(N, h.uv * vec2(12,10), .42, 0.); rgh = mix(.2, .45, mk.b); sss = .25 * sstep(.7, 1., ax) * bB; sssC = vec3(.15,.5,.65);
+    float sm = sstep(.52, .62, d1.y * .5 + mk.a * .6) * sstep(.3, .1, abs(u - .6)) * sstep(.75, .2, ax);
+    float ch = sstep(.32, .18, abs(ax - .36)) * sstep(.26 - ax * .22, .12 - ax * .22, abs(u - .28 + ax * .14 + (mk.a - .5) * .08)) * bB;
+    float gL = sstep(.12, .05, abs(ax - .18)) * sstep(.2, .12, abs(u - .3)) * sstep(.55, .85, sin(u * 68. - ax * 12.));
+    vec3 dk = mix(vec3(.015,.03,.055), vec3(.14,.22,.3), sat(d1.x * .65 + mk.a * .55));
+    alb = bt ? mix(mix(vec3(.9), vec3(.6,.7,.75), ax * .65 + mk.a * .35), dk, sat(sstep(.74, .92, u + ax * .38 + (mk.a - .5) * .2) + sstep(.72, .94, ax) * .8 + gL + sm * .9) * .9)
+             : mix(dk, vec3(.9) * (.85 + .2 * mk.a), sat(ch + sm * .6 * bB + sstep(.68, .92, mk.a * d1.y * 1.5) * .22));
   }
   else if (m == 9) { vec3 fC = h.col.r > .8 ? mix(sat3(.6 + .4 * cos((hs + h.col.g * .45) * TAU + vec3(0,2,4))), vec3(.1,1,1.3), step(.65, hs) * h.col.b) : mix(vec3(.1,.7,1.2), vec3(.5,.25,1.3), hs); vec2 bn = n3(h.pos * 1.9 + float(h.seed) * 1.7 + vec3(0, -gT * .12, 0)).rg; alb = fC * (.2 + .35 * tA.rgb); sssC = fC; em = fC * (.2 + .55 * fr + .65 * pow(sat(bn.r * .7 + bn.g * .5), 2.5) * (.55 + .45 * sin(gT * (1.4 + hs * 1.2) + hs * TAU + h.uv.y * 5.))) * (.7 + .3 * syncVal(4u, gT)); }
   else if (m == 21) { float sp = sstep(.65, .98, h.uv.y), bd = sstep(.93, .99, h.uv.x) * sp + pow(.5 + .5 * sin(h.uv.x * 26. - gT * 2.4 + float(h.seed)), 24.) * sp * sstep(.2, .35, h.uv.x); alb = h.uv.y < -1.5 ? vec3(.03,.15,.4) : mix(vec3(.22,.03,.08), vec3(.36,.05,.14), fr * .6); sssC = vec3(.9,.15,.28); em = h.uv.y < -1.5 ? vec3(.1,.5,1) * (.2 + .7 * fr) : vec3(.15,.95,1.6) * bd * (.8 + .3 * syncVal(4u, gT)) + vec3(.5,.08,.25) * fr * .5; }
@@ -162,7 +161,7 @@ vec3 shadeHit(HitInfo h, vec3 rd) {
   else if (m == 15) {
     if (h.uv.y < -2.5) alb = vec3(.01);
     else if (h.uv.y < -1.5) { float ag = atan(h.col.y, h.col.x), ph = ag * 4. + h.uv.x * 48., gr = pow(sat(.5 - .5 * sin(ph)), 2.); bump4(N, vec2(h.uv.x * 16., ag), .25, cos(ph) * .32); rgh = .15 + .25 * gr; alb = mix(vec3(.9,.9,.8), vec3(.2,.1,.1), gr * .8); }
-    else { float vy = sat(h.uv.y); vec4 nk = bump4(N, h.uv * vec2(8,4), .22, 0.); rgh = mix(.15, .35, nk.b); alb = mix(mix(vec3(.8), vec3(.04,.07,.1), sat(sstep(.6 - .3 * vy, .8 - .3 * vy, n3(h.col * 1.5 + float(h.seed)).g * .6 + n3(h.col * 5.).r * .4 + (nk.b - .5) * .3) + sstep(.7, 1., vy) * .7)), vec3(.8), sstep(.8, .92, nk.a) * .35); sssC = vec3(.08,.4,.5); em = vec3(.04,.1,.3) * fr + alb * cs * max(N.y, 0.) * .25; }
+    else { float vy = sat(h.uv.y); vec4 nk = bump4(N, h.uv * vec2(12,6), .28, 0.); rgh = mix(.15, .35, nk.b); alb = mix(mix(vec3(.8), vec3(.04,.07,.1), sat(sstep(.72 - .22 * vy, .8 - .22 * vy, n3(h.col * 1.5 + float(h.seed)).g * .45 + textureLod(uMatAlb, vec3(h.uv * vec2(8,4), 2.), 0.).r * .45 + nk.a * .25) + sstep(.82, 1., vy) * .55)), vec3(.8), sstep(.8, .92, nk.a) * .35); sssC = vec3(.08,.4,.5); em = vec3(.04,.1,.3) * fr + alb * cs * max(N.y, 0.) * .25; }
   }
   else if (m == 22) { float sU = sat(h.uv.x), isW = sstep(.06, .18, sU), cap = sstep(.18, .25, h.col.z) * sstep(.42, .39, h.col.z) * sstep(.065, .085, h.col.y), dP = sstep(.7, .9, sU); alb = h.uv.y < -1.5 ? vec3(.01) : h.col.z > .415 && abs(h.col.x) < .05 ? vec3(.8,.1,.05) : mix(mix(vec3(.9), vec3(.02), cap), mix(mix(vec3(.9), vec3(.6,.7,.8), sstep(-.1, .2, N.y)), vec3(.06), dP), isW); sss *= isW * (1. - .6 * dP); sssC = vec3(1.2,.7,.4); em = vec3(1,.4,.2) * (fr * .6 + pow(sat(dot(V, -gSD + N * .3)), 2.5) * isW * .8) * (1. - .6 * cap) + vec3(.04,.3,.2) * max(N.y, 0.) * .5; }
   else if (m == 20) {
@@ -179,7 +178,7 @@ vec3 shadeHit(HitInfo h, vec3 rd) {
   if (gA == 5 && m == 13) sh = mix(.22, 1., sh);
   float ndl = md(N, gSD), sP = mix(180., 8., rgh * rgh);
   vec3 sunAt = gA == 6 ? gSC * .9 : gSC * exp(-gSg * (max(-h.pos.y, 0.) / max(gSD.y, .2))), F = mix(mix(vec3(.04), alb, met), vec3(1), fr), dA = alb * (1. - met);
-  vec3 col = (dA * (ndl / PI) + F * min(sP * .045, 3.2) * pm(N, normalize(gSD + V), sP) * ndl) * sunAt * sh * (1. + (cs / (1. + cs * .42)) * (gA == 5 ? 2.2 : 2.1)) + (gA <= 1 ? dA * (cs * vec3(.2,.6,.7) * (.35 + .65 * max(-N.y, 0.)) + vec3(.03,.14,.22) * max(-N.y, 0.)) * sunAt * .45 : vec3(0)) + evalDyn(h.pos, N, V, rgh) * alb;
+  vec3 col = (dA * (ndl / PI) + F * min(sP * .045, 3.2) * pm(N, normalize(gSD + V), sP) * ndl) * sunAt * sh * (1. + (cs / (1. + cs * .42)) * (gA == 5 ? 2.2 : 2.1)) + (gA <= 1 ? dA * vec3(.07,.24,.32) * (.25 + .75 * max(-N.y, 0.)) * sunAt * .5 : vec3(0)) + evalDyn(h.pos, N, V, rgh) * alb;
   if (sss > 0.) col += sssC * sss * (pow(sat(dot(V, -gSD + N * .5)), 3.) + max((dot(N, gSD) + .5) * .2, 0.)) * sunAt * mix(.2, 1., sh);
   vec3 amb = (gAm * (.8 + .5 * N.y) + (gA == 6 ? vec3(.02,.2,.1) * max(N.y, 0.) : vec3(0))) * ao;
   return col + dA * amb + F * amb * (1. - rgh) * (gA == 6 ? 1.4 : .7) + em;
