@@ -48,14 +48,15 @@ void getWaterOptics(int act, vec3 p, float t, out vec3 sigma, out vec3 ambientCo
     sunCol     = vec3(0.05, 0.18, 0.34);
     // === [/OWNER: magma-cryo-designer] ===
   } else if (act == 4) {
-    /* === [OWNER: halocline-designer] === */
-    /* Cenote Cathedral Cavern (raking diagonal moonlit skylight) -> Deep Chiaroscuro Emerald Crystal Abyss! */
+    /* === [OWNER: atlas-reef-specialist] === */
+    /* Cenote Freshwater Column above Brine (luminous cyan-emerald Beer-Lambert water + angled oculus sunDir piercing center!)
+     * -> Deep Chiaroscuro Emerald Crystal Abyss below y=0! */
     bool inBrine = (p.y < 0.0);
-    sigma      = inBrine ? vec3(0.082, 0.036, 0.068) : vec3(0.044, 0.024, 0.018);
-    ambientCol = inBrine ? vec3(0.004, 0.022, 0.020) : vec3(0.003, 0.015, 0.030);
-    sunDir     = normalize(vec3(-0.34, 0.86, 0.38));
-    sunCol     = inBrine ? vec3(0.32, 0.82, 0.68) : vec3(0.75, 1.42, 1.80);
-    /* === [/OWNER: halocline-designer] === */
+    sigma      = inBrine ? vec3(0.082, 0.036, 0.068) : vec3(0.064, 0.024, 0.019);
+    ambientCol = inBrine ? vec3(0.004, 0.022, 0.020) : vec3(0.006, 0.042, 0.058);
+    sunDir     = normalize(vec3(-0.14, 0.96, 0.14));
+    sunCol     = inBrine ? vec3(0.32, 0.82, 0.68) : vec3(1.04, 1.86, 2.06);
+    /* === [/OWNER: atlas-reef-specialist] === */
   } else if (act == 5) {
     // === [OWNER: magma-cryo-designer] ===
     /* Arctic Polar Sub-Ice Cathedral (DEEP royal-sapphire shadows + blazing turquoise-gold sunbeams!) */
@@ -76,6 +77,18 @@ void getWaterOptics(int act, vec3 p, float t, out vec3 sigma, out vec3 ambientCo
 }
 
 vec3 sampleCaustic(vec3 p, vec3 sunDir, int act) {
+  // === [OWNER: atlas-reef-specialist] ===
+  if (act == 4) {
+    /* Live dancing freshwater cenote caustics streaming down from overhead oculus (restrained so mirror stays dark obsidian!) */
+    if (p.y < -0.05) return vec3(0.0);
+    float dTop = clamp(24.0 - p.y, 1.0, 26.0);
+    vec2 proj = (p.xz - vec2(0.0, WZ_BRINE)) - sunDir.xz * (dTop / max(sunDir.y, 0.25));
+    vec3 c1 = textureLod(uCaustic, proj * 0.075, 0.0).rgb;
+    vec3 c2 = textureLod(uCaustic, proj * 0.145 + vec2(0.37, 0.71), 0.0).rgb;
+    float ocEnv = exp(-dot(proj, proj) / 290.0) * 0.75 + 0.25;
+    return (c1 * 0.62 + c2 * 0.30) * ocEnv * exp(-dTop * 0.028) * vec3(0.62, 1.02, 1.12);
+  }
+  // === [/OWNER: atlas-reef-specialist] ===
   if (act != 0 && act != 1 && act != 5 && act != 6) return vec3(0.0);
   float depth = max(-p.y, 0.0);
   vec2 proj = p.xz - sunDir.xz * (depth / max(sunDir.y, 0.25));
@@ -498,12 +511,14 @@ vec3 evalDynamicLights(vec3 p, vec3 n, vec3 V, float rough, int act, float t) {
     acc += vec3(3.25, 0.76, 0.11) * pulse * (rivPow / (df2 + 3.6)) * ((ndlf * 0.92 + 0.08) + spec) * fsh;
     // === [/OWNER: lava-specialist] ===
 
-    /* Exact 24 hero chimney throat lights + selective 1-ray RT shadow on nearest dominant chimney orifice! */
+    // === [OWNER: fluid-magma-specialist] ===
+    /* Exact 14 unique open-top hero chimney throat lights + selective 1-ray RT shadow on nearest dominant orifice! */
     float bestScore = 0.0;
     vec3 bestPos = vec3(0.0);
     float bestD = 1.0;
     vec3 bestCol = vec3(0.0);
-    for (uint k = 0u; k < 24u; k++) {
+    for (uint k = 0u; k < 14u; k++) {
+    // === [/OWNER: fluid-magma-specialist] ===
       vec4 vm = getVentMouth(k);
       vec3 vpos = vm.xyz + vec3(0.0, 0.45, 0.0);
       vec3 Lv = vpos - p;
@@ -610,21 +625,55 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
 
   vec3 pAlb, pNrm; float pAO, pRgh, pAux;
 
+  // === [OWNER: atlas-reef-specialist] ===
   if (h.mat == MAT_SAND) {
-    /* Layer 0: 2K Rippled Coral Sand, fine aragonite mineral grains & shell fragments */
-    sampleTriplanarPBR(h.pos, h.norm, 0.0, 0.20, dist, 0.52, pAlb, pAO, pNrm, pRgh, pAux);
-    float macro = textureLod(uNoise3D, h.pos * 0.055, 0.0).r;
-    albedo = pAlb * (0.86 + 0.24 * macro);
-    matAO = pAO; N = pNrm; rough = pRgh;
+    /* Layer 0 (RAM-Precompute #1): High-Contrast Multi-Tone Marine Sand, Sorted Shell-Gravel Troughs & Pebble Patches!
+     * Compact sequential blend (minimal live VGPRs across shadeHitDirect inline sites!) */
+    sampleTriplanarPBR(h.pos, h.norm, 0.0, 0.26, dist, 1.12, pAlb, pAO, pNrm, pRgh, pAux);
+    vec3 n3a = textureLod(uNoise3D, h.pos * 0.072, 0.0).rgb;
+    vec3 n3b = textureLod(uNoise3D, h.pos * 0.210 + vec3(0.31, 0.17, 0.53), 0.0).rgb;
+    float olive = sstep(0.42, 0.72, (1.0 - sat(h.col.g)) * 0.55 + n3a.g * 0.65);
+    float rubble = sat(sat(h.col.r) * (0.48 + 0.52 * n3b.r) + sat(1.0 - h.norm.y) * 1.45
+                     + sstep(0.48, 0.76, n3a.b * 0.62 + n3b.r * 0.45 + pAux * 0.35) * 0.52);
+
+    albedo = pAlb * mix(vec3(0.76, 0.56, 0.32), vec3(1.18, 0.84, 0.44), sat(sat(h.col.g) * 0.65 + n3a.r * 0.42));
+    albedo = mix(albedo, vec3(0.78, 0.42, 0.24) * (0.55 + 0.75 * pAlb.r),
+                 sstep(0.46, 0.78, sat(h.col.b) * 0.60 + n3a.r * 0.50) * (1.0 - olive * 0.5) * 0.54);
+    albedo = mix(albedo, vec3(0.22, 0.23, 0.12) * (0.55 + 0.65 * pAlb.g), olive * 0.66);
+    albedo = mix(albedo, mix(pAlb * 0.42, mix(vec3(0.14, 0.15, 0.13), vec3(0.34, 0.25, 0.16), n3b.g), 0.62),
+                 sat(rubble * 0.74));
+    albedo *= 0.80 + 0.34 * n3b.b;
+
+    matAO = sat(pAO * (1.0 - rubble * 0.28 - olive * 0.12));
+    N     = pNrm;
+    rough = mix(pRgh, 0.38, sat(rubble * 0.40 + pAux * 0.30));
 
   } else if (h.mat == MAT_REEF_ROCK) {
-    /* Layer 1: 2K Eroded Porous Volcanic Reef Limestone, deep crevices & pink coralline algae */
-    sampleTriplanarPBR(h.pos, h.norm, 1.0, 0.16, dist, 1.12, pAlb, pAO, pNrm, pRgh, pAux);
-    float macro = textureLod(uNoise3D, h.pos * 0.05, 0.0).g;
-    albedo = pAlb * (0.72 + 0.44 * macro);
-    /* Lush olive reef turf on sunlit upward ledges & coralline rose pockets */
-    albedo = mix(albedo, vec3(0.14, 0.28, 0.11), sstep(0.50, 0.88, h.norm.y) * pAO * 0.46);
-    matAO = pAO; N = pNrm; rough = pRgh * 0.78;
+    /* Layer 1 (RAM-Precompute #1): Stratified Reef Limestone (zero RD rings!) + Proud Grounded Floor Boulders/Cobbles/Rubble! */
+    bool isFloorRock = (h.col.b > 0.75);
+    float rScale = isFloorRock ? 0.36 : 0.16;
+    sampleTriplanarPBR(h.pos, h.norm, 1.0, rScale, dist, 1.15, pAlb, pAO, pNrm, pRgh, pAux);
+    float macro = textureLod(uNoise3D, h.pos * 0.055, 0.0).g;
+    if (isFloorRock) {
+      /* Rich earthy mineral variety across seafloor cobbles, basalt stones, ochre slabs & bleached coral sticks */
+      float rh = hash11(float(h.seed) * 1.93 + 0.37);
+      vec3 rockTint = (h.col.b > 0.92) ? vec3(1.38, 1.08, 0.76) : /* weathered warm ivory dead coral rubble */
+                      mix(vec3(0.32, 0.34, 0.34), vec3(1.18, 0.82, 0.48), sat(h.col.r * 0.75 + rh * 0.32));
+      albedo = pAlb * rockTint * (0.72 + 0.42 * macro);
+      albedo = mix(albedo, vec3(0.46, 0.18, 0.24), pAux * 0.30 * (1.0 - sstep(0.88, 0.95, h.col.b)));
+      albedo = mix(albedo, vec3(0.14, 0.24, 0.09), sstep(0.45, 0.84, h.norm.y) * pAO * 0.38);
+      /* Subtle warm sand dusting ONLY on very flat boulder tops so dark stones pop crisply out of sand! */
+      float sandDust = sstep(0.76, 0.96, h.norm.y) * sstep(-10.5, -13.0, h.pos.y) * (0.40 + 0.60 * macro);
+      albedo = mix(albedo, vec3(0.62, 0.46, 0.25), sandDust * 0.32);
+      rough  = mix(pRgh * 0.70, 0.76, sandDust * 0.35);
+    } else {
+      albedo = pAlb * (0.74 + 0.42 * macro);
+      /* Lush olive reef turf on sunlit upward ledges & organic rose coralline pockets */
+      albedo = mix(albedo, vec3(0.14, 0.28, 0.11), sstep(0.50, 0.88, h.norm.y) * pAO * 0.44);
+      rough  = pRgh * 0.78;
+    }
+    matAO = pAO; N = pNrm;
+  // === [/OWNER: atlas-reef-specialist] ===
 
   // === [OWNER: aurora-optics-designer] ===
   } else if (h.mat == MAT_CORAL_BRANCH || h.mat == MAT_CORAL_BRAIN) {
@@ -659,17 +708,23 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
       emissive = fanPal * (0.04 + 0.11 * hFrac + 0.10 * polyp) * exp(-cDepth * 0.055);
     } else {
     // === [/OWNER: kelp-specialist] ===
-    float sc = (h.mat == MAT_CORAL_BRAIN) ? 0.62 : 0.95;
-    sampleTriplanarPBR(h.pos, h.norm, 2.0, sc, dist, 1.12, pAlb, pAO, pNrm, pRgh, pAux);
+    // === [OWNER: atlas-reef-specialist] ===
+    /* Brain Coral samples dedicated Layer 9 (RAM-Precompute #1: True 2K Grey-Scott RD Diploria Maze + Septa!) */
+    float matLayer = (h.mat == MAT_CORAL_BRAIN) ? 9.0 : 2.0;
+    float sc = (h.mat == MAT_CORAL_BRAIN) ? 0.36 : 0.95;
+    sampleTriplanarPBR(h.pos, h.norm, matLayer, sc, dist, (h.mat == MAT_CORAL_BRAIN) ? 1.28 : 1.12, pAlb, pAO, pNrm, pRgh, pAux);
     vec3 pal = (hs < 0.24) ? vec3(0.99, 0.25, 0.13) :
                (hs < 0.48) ? vec3(0.96, 0.14, 0.44) :
                (hs < 0.72) ? vec3(0.99, 0.56, 0.09) :
                (hs < 0.88) ? vec3(0.58, 0.26, 0.92) : vec3(0.16, 0.82, 0.72);
     if (h.mat == MAT_CORAL_BRAIN) {
-      albedo = mix(vec3(0.16, 0.28, 0.10), vec3(0.96, 0.68, 0.18), pAux) * (0.64 + 0.46 * pAlb.r);
-      N = normalize(mix(h.norm, pNrm, 0.94));
-      emissive = vec3(0.26, 0.18, 0.04) * pAux * exp(-cDepth * 0.06) * 0.16;
+      vec3 brainTint = (hs < 0.40) ? vec3(1.06, 0.94, 0.76) :
+                       (hs < 0.75) ? vec3(0.84, 1.06, 0.72) : vec3(1.12, 0.78, 0.62);
+      albedo = pAlb * brainTint;
+      N = normalize(mix(h.norm, pNrm, 0.96));
+      emissive = vec3(0.24, 0.18, 0.05) * pAux * exp(-cDepth * 0.06) * 0.15;
     } else {
+    // === [/OWNER: atlas-reef-specialist] ===
       float tip = sstep(0.32, 0.95, h.uv.y);
       vec3 basePal = mix(pal * 0.66, mix(pal, vec3(1.0, 0.90, 0.76), 0.42), tip);
       albedo = basePal * pAlb * 1.24;
@@ -906,7 +961,7 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
     /* === [/OWNER: halocline-designer] === */
 
   } else if (h.mat == MAT_SULFIDE_CHIMNEY) {
-    // === [OWNER: magma-cryo-designer] ===
+    // === [OWNER: magma-cryo-designer + fluid-magma-specialist] ===
     /* Layer 5: 2K Hydrothermal Iron-Sulfide Strata, Wet Volcanic Ledges & Metallic Gold Pyrite Clusters! */
     sampleTriplanarPBR(h.pos, h.norm, 5.0, 0.22, dist, 1.05, pAlb, pAO, pNrm, pRgh, pAux);
     albedo = pAlb * 0.94;
@@ -914,13 +969,15 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
     rough = mix(pRgh * 0.78, 0.14, pAux);
     matAO = pAO;
     N = pNrm;
-    /* Incandescent crater throat rim (h.uv.y -> 1.0 inside top orifice!) + glowing deep mineral fissures */
+    /* Incandescent open-crater throat glow ONLY on active hero venting chimneys (seed 300..339) with distance fade! */
+    float isActiveVent = (h.seed >= 300u && h.seed < 340u) ? 1.0 : 0.0;
+    float ventDistFade = smoothstep(80.0, 26.0, dist);
     float n3r = textureLod(uNoise3D, h.pos * 0.28 - vec3(0.0, t * 0.08, 0.0), 0.0).r;
-    float throat = sstep(0.920, 0.992, h.uv.y) * (0.48 + 0.52 * n3r);
-    float fissure = sstep(0.72, 0.94, (1.0 - pAO) * n3r) * sstep(0.45, 0.95, h.uv.y);
-    float heatK = 1020.0 + 1320.0 * throat + 620.0 * fissure + 200.0 * syncVal(0u, t);
-    emissive = blackbody(heatK) * (throat * 1.40 + fissure * 0.28);
-    // === [/OWNER: magma-cryo-designer] ===
+    float throat = isActiveVent * ventDistFade * sstep(0.922, 0.992, h.uv.y) * (0.48 + 0.52 * n3r);
+    float fissure = sstep(0.72, 0.94, (1.0 - pAO) * n3r) * sstep(0.45, 0.95, h.uv.y) * mix(0.38, 0.92, isActiveVent);
+    float heatK = 1000.0 + 1240.0 * throat + 580.0 * fissure + 180.0 * syncVal(0u, t);
+    emissive = blackbody(heatK) * (throat * 1.18 + fissure * 0.22);
+    // === [/OWNER: fluid-magma-specialist] ===
 
   } else if (h.mat == MAT_MAGMA_CRUST) {
     // === [OWNER: lava-specialist] ===
@@ -1045,9 +1102,9 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
     // === [/OWNER: lava-specialist] ===
 
   } else if (h.mat == MAT_BRINE_CARBONATE) {
-    /* === [OWNER: halocline-designer] === */
-    /* Above brine: wet sculpted karst travertine + aquamarine biofilm; Below brine: glossy salt-veined cathedral floor + caustics! */
-    sampleTriplanarPBR(h.pos, h.norm, 1.0, 0.16, dist, 0.88, pAlb, pAO, pNrm, pRgh, pAux);
+    /* === [OWNER: atlas-reef-specialist] === */
+    /* Dedicated Layer 8 (RAM-Precompute #1): Wet Fluted Yucatan Cenote Travertine, Dripstone Sinter & Grey-Scott Biofilm! */
+    sampleTriplanarPBR(h.pos, h.norm, 8.0, 0.16, dist, 0.96, pAlb, pAO, pNrm, pRgh, pAux);
     float waterline = exp(-abs(h.pos.y) * 2.1);
     float n3g = textureLod(uNoise3D, h.pos * 0.32, 0.0).g;
     float matNoise = sstep(0.32, 0.76, n3g * 0.65 + pAux * 0.45);
@@ -1064,11 +1121,12 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
       vec3 bc = brineCaustic(h.pos, t) * (0.35 + 0.65 * max(h.norm.y, 0.0));
       emissive = veinCol * vein * (0.28 + 0.16 * syncVal(7u, t)) + albedo * bc * 0.72;
     } else {
-      albedo = mix(pAlb * vec3(0.58, 0.78, 0.92), vec3(0.68, 0.78, 0.76), waterline * 0.65);
-      rough = mix(pRgh * 0.70, 0.12, waterline);
+      /* Wet submerged freshwater cenote travertine catching live oculus caustics & aquamarine biofilm! */
+      albedo = mix(pAlb * vec3(0.62, 0.84, 0.94), vec3(0.66, 0.80, 0.78), waterline * 0.60);
+      rough = mix(pRgh * 0.64, 0.10, waterline);
       emissive = mix(vec3(0.05, 0.62, 0.72), vec3(0.82, 0.62, 0.20), pAux) * waterline * matNoise * (0.52 + 0.34 * syncVal(6u, t));
     }
-    /* === [/OWNER: halocline-designer] === */
+    /* === [/OWNER: atlas-reef-specialist] === */
 
   } else if (h.mat == MAT_GLACIAL_ICE) {
     /* Layer 7: L2-Hot Parallax Fractured Glacial Ice + Wet Sapphire Waterline + Sparkling Snow Terraces! */
@@ -1441,14 +1499,145 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
       emissive = bioCyan * (tipDot * 1.25 + starBead * 0.68 + mantleDot * 0.85) + rimRuby;
     }
   /* === [/OWNER: halocline-designer] === */
-  // === [OWNER: aurora-optics-designer] ===
+  // === [OWNER: fauna-physics-specialist] ===
   } else if (h.mat == MAT_SEABIRD) {
-    /* Soaring Arctic Tern / Polar Seabird: pearl-silver plumage, charcoal wingtips, warm dusk rim & aurora bounce */
-    albedo = h.col * 0.85;
-    rough = 0.62;
-    float rim = pow(1.0 - sat(dot(N, V)), 2.8);
-    emissive = vec3(0.55, 0.24, 0.12) * rim * max(dot(N, sunDir), 0.0) + vec3(0.03, 0.20, 0.14) * max(N.y, 0.0);
-  // === [END OWNER: aurora-optics-designer] ===
+    /* Museum-Grade Arctic Tern (Sterna paradisaea): rest-pose-locked plumage (ZERO texture swim while flapping!),
+     * jet-black crown cap, glossy eyes, coral-red dagger beak, snow-white breast/underwing/forked tail,
+     * pearl-silver-grey mantle with imbricated covert rows, primary feather rachis/barbs, charcoal wingtips
+     * & warm golden-twilight / emerald-aurora translucent backlighting through thin trailing feathers! */
+    vec3 rp = h.col;
+    float spanU  = sat(h.uv.x);
+    float chordV = sat(h.uv.y);
+    float fresB  = pow(max(1.0 - sat(dot(N, V)), 1e-5), 3.0);
+    vec3 fN = textureLod(uNoise3D, rp * 8.0 + vec3(float(h.seed) * 0.23), 0.0).rgb;
+
+    if (h.uv.y < -1.5) {
+      /* Dark glossy Arctic Tern eye with crisp polar skylight & aurora catchlight */
+      albedo = vec3(0.010, 0.012, 0.016);
+      rough  = 0.035;
+      metal  = 0.08;
+      float catchL = pow(max(dot(reflect(-V, N), sunDir), 0.0), 140.0);
+      emissive = vec3(0.95, 0.72, 0.50) * catchL * 1.45 + vec3(0.04, 0.24, 0.18) * fresB;
+    } else if (rp.z > 0.415 && abs(rp.x) < 0.048) {
+      /* Sharp waxy coral-red / crimson-amber Arctic Tern dagger bill */
+      float billT = sstep(0.415, 0.62, rp.z);
+      albedo = mix(vec3(0.84, 0.16, 0.06), vec3(0.58, 0.07, 0.03), billT * 0.75) * (0.92 + 0.14 * fN.r);
+      rough  = mix(0.28, 0.16, billT);
+      metal  = 0.04;
+      sss = 0.25; sssCol = vec3(0.95, 0.24, 0.08);
+      emissive = vec3(0.22, 0.06, 0.03) * fresB * max(dot(N, sunDir) * 0.5 + 0.5, 0.0);
+    } else {
+      float isWing = sstep(0.06, 0.18, spanU);
+      float isTail = sstep(-0.34, -0.46, rp.z) * (1.0 - isWing);
+
+      /* Smooth dorsal vs ventral wing-surface classifier using exact rest-pose wing arch + deformed normal */
+      float uS = sat(spanU);
+      float yArch = 0.032 + 0.125 * sin(pow(max(uS, 1e-4), 0.70) * 2.55) - 0.040 * uS * uS;
+      float yMid  = yArch + (0.026 * (1.0 - 0.80 * uS)) * sin(chordV * PI) * 0.60;
+      float upWing = sat(mix(sstep(-0.010, 0.010, rp.y - yMid), sstep(-0.20, 0.25, N.y), 0.35));
+      float upBody = sstep(0.018, 0.065, rp.y);
+
+      vec3 snowWhite  = vec3(0.93, 0.95, 0.98) * (0.94 + 0.08 * fN.r);
+      vec3 pearlGrey  = vec3(0.58, 0.64, 0.72) * (0.92 + 0.12 * fN.g);
+      vec3 slateDark  = vec3(0.055, 0.065, 0.088);
+      vec3 jetCap     = vec3(0.022, 0.026, 0.034);
+
+      /* 1. Body plumage: snow-white cheek/throat/breast/belly, pearl-silver back mantle & sleek jet-black crown cap! */
+      float mantleMask = upBody * sstep(0.24, 0.14, rp.z) * (1.0 - sstep(-0.24, -0.38, rp.z));
+      vec3 bodyCol = mix(snowWhite, pearlGrey, mantleMask * 0.92);
+      /* Iconic Arctic Tern black crown cap: forehead -> through eye line -> back to nape */
+      float capLine = 0.072 + 0.022 * sstep(0.32, 0.20, rp.z) + 0.006 * (fN.r - 0.5);
+      float blackCap = sstep(0.18, 0.25, rp.z) * sstep(0.425, 0.395, rp.z) * sstep(capLine - 0.012, capLine + 0.012, rp.y);
+      bodyCol = mix(bodyCol, jetCap, blackCap);
+      /* Fine soft body contour feather micro-texture */
+      float bodyDown = 0.5 + 0.5 * sin(rp.z * 78.0 + rp.x * 36.0 + fN.b * 4.0);
+      bodyCol *= (0.95 + 0.05 * bodyDown);
+
+      /* 2. Forked swallow-tail: luminous snow-white rectrices with charcoal-slate outer streamer edges! */
+      float tailShaft = exp(-pow(fract(abs(rp.x) * 34.0 + rp.z * 3.0) - 0.5, 2.0) * 65.0);
+      float outerStream = sstep(0.088, 0.135, abs(rp.x)) * sstep(-0.48, -0.78, rp.z);
+      vec3 tailCol = mix(snowWhite * (0.94 + 0.06 * tailShaft), slateDark * 1.45, outerStream * 0.82);
+
+      /* 3. Sculpted layered wing plumage: imbricated covert rows + angled primary/secondary remiges + charcoal tips! */
+      /* Imbricated covert feather rows (leading half: chordV < 0.54) */
+      float cRow = chordV * 7.5;
+      float rIdx = floor(cRow), rFr = fract(cRow);
+      float cCol = spanU * 20.0 + mod(rIdx, 2.0) * 0.5;
+      float cFr  = fract(cCol) * 2.0 - 1.0;
+      float covShade = sstep(0.0, 0.22, rFr) * (1.0 - 0.18 * cFr * cFr);
+      float covRim   = exp(-pow((rFr - 0.90) / 0.10, 2.0)) * (1.0 - 0.45 * cFr * cFr);
+
+      /* Overlapping individual primary & secondary flight feathers (trailing half: chordV >= 0.40) */
+      float remCoord = spanU * 15.0 + chordV * 2.8;
+      float remFr    = fract(remCoord);
+      float remGap   = sstep(0.0, 0.14, remFr) * sstep(1.0, 0.86, remFr);
+      float rachis   = exp(-pow((remFr - 0.34) / 0.065, 2.0));
+      float barbs    = 0.5 + 0.5 * sin(chordV * 110.0 - abs(remFr - 0.34) * 28.0);
+      float inRemige = sstep(0.36, 0.54, chordV);
+
+      /* Crisp Arctic Tern charcoal-black outer primary tips + narrow dark trailing margin */
+      float tipWedge = sstep(0.68, 0.94, spanU + 0.14 * (1.0 - chordV));
+      float trailRim = sstep(0.84, 0.98, chordV) * sstep(0.42, 0.78, spanU) * 0.72;
+      float mirrorDot = exp(-pow((spanU - 0.82) / 0.045, 2.0)) * exp(-pow((chordV - 0.32) / 0.14, 2.0));
+      float darkPrim = sat(max(tipWedge, trailRim) - 0.35 * mirrorDot);
+
+      vec3 upperWing = mix(pearlGrey * mix(0.76, 1.06, covShade) + vec3(0.11) * covRim,
+                           pearlGrey * (0.86 + 0.12 * barbs) * mix(0.62, 1.04, remGap) + vec3(0.14) * rachis,
+                           inRemige);
+      upperWing = mix(upperWing, slateDark * (0.82 + 0.28 * barbs) + vec3(0.08) * rachis, darkPrim);
+
+      vec3 underWing = mix(snowWhite * (0.94 + 0.06 * covShade),
+                           snowWhite * (0.88 + 0.08 * barbs) * mix(0.78, 1.02, remGap) + vec3(0.08) * rachis,
+                           inRemige);
+      underWing = mix(underWing, slateDark * 1.45, sat(tipWedge * 0.82 + trailRim * 0.62));
+
+      vec3 wingCol = mix(underWing, upperWing, upWing);
+
+      albedo = mix(bodyCol, tailCol, isTail);
+      albedo = mix(albedo, wingCol, isWing);
+
+      /* Noise-free anatomical feather-overlap AO (recessed covert laps, primary gaps & wing-root underarm!) */
+      float featherAO = mix(1.0, mix(0.72 + 0.28 * covShade, 0.68 + 0.32 * remGap, inRemige), isWing);
+      float underArm  = 1.0 - 0.24 * (1.0 - upWing) * (1.0 - sstep(0.08, 0.34, spanU)) * isWing;
+      matAO = featherAO * underArm;
+
+      /* Silky plumage micro-roughness (velvety matte crown, satin-sheen coverts & flight feathers) */
+      rough = mix(0.56, 0.44, isWing * (0.4 + 0.6 * inRemige));
+      rough = mix(rough, 0.64, blackCap * (1.0 - isWing));
+
+      /* Translucent warm twilight / golden-amber backlighting through thin fanned primary & tail feather vanes! */
+      float thinVane = sat(isWing * sstep(0.28, 0.90, chordV) * (1.0 - 0.68 * darkPrim) + isTail * 0.65);
+      sss    = 0.92 * thinVane + 0.18 * (1.0 - blackCap);
+      sssCol = mix(vec3(1.15, 0.74, 0.44), vec3(1.35, 0.68, 0.32), thinVane);
+
+      /* Warm golden-copper sunset rim + soft luminous emerald-aurora zenith kiss on pearlescent dorsal feathers! */
+      float backSun = pow(sat(dot(V, -sunDir + N * 0.35)), 2.4);
+      vec3 duskRim  = vec3(0.95, 0.40, 0.18) * (fresB * 0.65 + backSun * thinVane * 0.85) * (1.0 - 0.65 * blackCap);
+      vec3 aurKiss  = vec3(0.04, 0.32, 0.22) * pow(max(N.y, 0.0), 1.3) * (0.35 + 0.65 * (1.0 - blackCap));
+      emissive = duskRim + aurKiss;
+    }
+  // === [/OWNER: fauna-physics-specialist] ===
+  // === [OWNER: atlas-reef-specialist] ===
+  } else if (h.mat == MAT_CENOTE_ROOT) {
+    /* Submerged Hanging Yucatan Cenote Roots (col.r<0.5 = wet gnarled woody bark, col.r>=0.5 = backlit mossy algal filaments!) */
+    sampleTriplanarPBR(h.pos, h.norm, 8.0, 0.55, dist, 0.85, pAlb, pAO, pNrm, pRgh, pAux);
+    float barkFib = 0.5 + 0.5 * sin(h.uv.x * TAU * 6.0 + h.uv.y * 22.0);
+    if (h.col.r > 0.5) {
+      /* Water-draped translucent emerald-olive aquatic moss/algal curtains catching oculus sunbeams! */
+      albedo = mix(vec3(0.08, 0.24, 0.14), vec3(0.18, 0.42, 0.26), barkFib * 0.55 + pAlb.g * 0.45);
+      rough = 0.34;
+      matAO = 0.55 + 0.45 * pAO;
+      sss = 1.15; sssCol = vec3(0.24, 0.82, 0.58);
+    } else {
+      /* Dark wet gnarled jungle root bark encrusted with subtle underwater moss */
+      vec3 wood = mix(vec3(0.075, 0.056, 0.042), vec3(0.18, 0.135, 0.095), barkFib * 0.45 + pAlb.r * 0.55);
+      albedo = mix(wood, vec3(0.09, 0.22, 0.15), sstep(0.25, 0.75, h.norm.y) * 0.42);
+      rough = mix(0.46, 0.22, barkFib);
+      matAO = 0.45 + 0.55 * pAO;
+      sss = 0.25; sssCol = vec3(0.20, 0.48, 0.32);
+    }
+    N = pNrm;
+  // === [/OWNER: atlas-reef-specialist] ===
   }
 
   if (dot(N, V) < 0.02) N = normalize(mix(h.norm, N, 0.35));
@@ -1463,30 +1652,30 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
     float shMax = (act <= 1 && h.pos.y < 0.0) ? min(65.0, (-h.pos.y + 2.0) / max(sunDir.y, 0.25)) : 85.0;
     sh = traceShadow(h.pos + N * 0.06, jSun, 0.05, shMax);
   }
-  /* Combined RT ambient occlusion budget: 0 rays on tiny particles & open-water narwhals (uses noise-free anatomical matAO!) */
+  /* Combined RT ambient occlusion budget: loop-free 0/1/2-ray branch (zero dynamic loop VGPR overhead across rayQueryEXT!) */
   float ao = 1.0;
-  // === [OWNER: narwhal-specialist] ===
-  int aoRays = (h.mat == MAT_AIR_BUBBLE || h.mat == MAT_ICE_CRYSTAL || h.mat == MAT_NARWHAL) ? 0 :
-               (((act == 5 && h.mat == MAT_GLACIAL_ICE) || (act == 4 && h.mat == MAT_BRINE_CRYSTAL)) ? 1 :
-               ((act >= 2) ? 2 : 1));
-  if (aoRays > 0) {
-    ao = 0.0;
-    for (int ar = 0; ar < aoRays; ar++) {
-      vec3 aoDir = cosineHemisphere(N, rand1(rng), rand1(rng));
-      ao += traceShadow(h.pos + N * 0.06, aoDir, 0.05, 5.5);
-    }
-    ao = (0.16 + 0.84 * (ao / float(aoRays))) * mix(0.35, 1.0, matAO);
-  } else if (h.mat == MAT_NARWHAL) {
+  // === [OWNER: narwhal-specialist + atlas-reef-specialist + fauna-physics-specialist] ===
+  if (h.mat == MAT_NARWHAL || h.mat == MAT_SEABIRD) {
     ao = mix(0.45, 1.0, matAO);
+  } else if (h.mat != MAT_AIR_BUBBLE && h.mat != MAT_ICE_CRYSTAL) {
+    float aSum = traceShadow(h.pos + N * 0.06, cosineHemisphere(N, rand1(rng), rand1(rng)), 0.05, 5.5);
+    if (act >= 2 && act != 4 && !(act == 5 && h.mat == MAT_GLACIAL_ICE)) {
+      aSum = 0.5 * (aSum + traceShadow(h.pos + N * 0.06, cosineHemisphere(N, rand1(rng), rand1(rng)), 0.05, 5.5));
+    }
+    ao = (0.16 + 0.84 * aSum) * mix(0.35, 1.0, matAO);
   }
-  // === [/OWNER: narwhal-specialist] ===
+  // === [/OWNER: narwhal-specialist + atlas-reef-specialist + fauna-physics-specialist] ===
 
   float depth = max(-h.pos.y, 0.0);
   vec3 sunAtHit = sunCol * exp(-sigma * (depth / max(sunDir.y, 0.22)));
   if (act == 6 && h.pos.y > -0.3) sunAtHit = sunCol * 0.90;
 
   vec3 caust = sampleCaustic(h.pos, sunDir, act);
-  float caustBoost = (act == 0) ? 3.8 : ((act == 1) ? 3.4 : ((act == 5) ? 2.6 : 1.8));
+  // === [OWNER: atlas-reef-specialist] ===
+  float caustBoost = (act == 0) ? (h.mat == MAT_SAND ? 2.25 : 3.6)
+                   : ((act == 1) ? (h.mat == MAT_SAND ? 2.10 : 3.3)
+                   : ((act == 4) ? 1.85 : ((act == 5) ? 2.6 : 1.8)));
+  // === [/OWNER: atlas-reef-specialist] ===
   vec3 directLight = sunAtHit * sh * (1.0 + caust * caustBoost);
 
   float ndl = max(dot(N, sunDir), 0.0);
@@ -1507,6 +1696,14 @@ vec3 shadeHitDirect(HitInfo h, vec3 rd, int act, float t, inout uint rng, out ve
     vec3 cBounce = sampleCaustic(h.pos + vec3(0.0, -4.0, 0.0), sunDir, act);
     col += albedo * vec3(0.18, 0.68, 0.72) * (0.24 + cBounce * 1.45) * under * exp(-depth * 0.05) * ao;
   }
+  // === [OWNER: atlas-reef-specialist] ===
+  /* Act 4 Restrained Brine-Mirror Upward Caustic Shimmer onto stalactites, arches & roots (keeps ceiling dark in mirror!) */
+  if (act == 4 && h.pos.y >= 0.0) {
+    float under = sstep(0.15, -0.75, N.y);
+    vec3 cUp = sampleCaustic(vec3(h.pos.x, 0.25, h.pos.z), sunDir, act);
+    col += albedo * vec3(0.10, 0.56, 0.64) * (0.12 + cUp * 0.32) * under * exp(-h.pos.y * 0.085) * ao;
+  }
+  // === [/OWNER: atlas-reef-specialist] ===
 
   if (sss > 0.0) {
     float back = pow(sat(dot(V, -sunDir + N * 0.45)), 2.8);
@@ -1860,15 +2057,21 @@ vec4 marchCreatures(vec3 ro, vec3 rd, float maxT, int act, float t, float jit) {
         if (t1 > t0) {
           const int S = 38;
           float dt = (t1 - t0) / float(S);
+          // === [OWNER: atlas-reef-specialist] ===
+          /* Zero-register-hoist analytical overhead caustic crown shimmer across jellyfish bells! */
           for (int i = 0; i < S; i++) {
             float s = t0 + (float(i) + jit) * dt;
-            vec4 d = evalJelly(ro + rd * s, jcs[k], sc, t, float(k) * 2.1, bass, jBell[k], jCore[k], rd, 0.02, 0.0);
+            vec3 jp = ro + rd * s;
+            vec4 d = evalJelly(jp, jcs[k], sc, t, float(k) * 2.1, bass, jBell[k], jCore[k], rd, 0.02, 0.0);
             if (d.a > 0.001) {
-              accum += trans * d.rgb * dt * 0.86;
+              float cW = 0.5 + 0.5 * sin(jp.x * 2.5 + jp.z * 2.1 - t * 2.4) * cos(jp.z * 2.7 - jp.x * 1.8 + t * 2.0);
+              vec3 jLit = d.rgb * (1.0 + vec3(0.14, 0.30, 0.36) * (cW * cW) * sstep(-0.20, 0.85, (jp.y - jcs[k].y) / sc));
+              accum += trans * jLit * dt * 0.86;
               trans *= exp(-d.a * dt * 0.28);
               if (trans < 0.04) break;
             }
           }
+          // === [/OWNER: atlas-reef-specialist] ===
         }
       }
     }
@@ -2004,16 +2207,18 @@ vec4 marchAtmosphere(vec3 ro, vec3 rd, float maxT, int act, float t, float jit) 
     }
     // === [/OWNER: lava-specialist] ===
 
-    /* 2. Collect ALL intersected black-smoker cylinders in a single 32-bit bitmask (ZERO slot eviction & ZERO local-memory spill!) */
+    // === [OWNER: fluid-magma-specialist] ===
+    /* 2. Pre-cull ALL 14 unique open-top black-smoker cones (vertical slab + closest-approach cone radius -> minimal ventMask!) */
     uint ventMask = 0u;
     float minT0 = marchEnd, maxT1 = 0.0;
     float aCyl = dot(rd.xz, rd.xz);
-    for (uint k = 0u; k < 24u; k++) {
+    float marchPlumeEnd = min(marchEnd, 78.0);
+    for (uint k = 0u; k < 14u; k++) {
       vec4 vm = getVentMouth(k);
+      if (vm.w <= 0.01) continue;
       vec2 oc = ro.xz - vm.xz;
-      /* Tight cylinder bound strictly larger than max plume radius (vm.w*0.9 + 28*0.40 + drift + turb) */
-      float rMax = vm.w + 15.5;
-      float t0 = 0.0, t1 = marchEnd;
+      float rMax = vm.w * 1.25 + 12.2;
+      float t0 = 0.0, t1 = marchPlumeEnd;
       bool hitC = false;
       if (aCyl < 1e-6) {
         hitC = (dot(oc, oc) < rMax * rMax);
@@ -2024,28 +2229,43 @@ vec4 marchAtmosphere(vec3 ro, vec3 rd, float maxT, int act, float t, float jit) 
         if (disc > 0.0) {
           float sq = sqrt(disc);
           t0 = max(0.0, (-b - sq) / aCyl);
-          t1 = min(marchEnd, (-b + sq) / aCyl);
+          t1 = min(marchPlumeEnd, (-b + sq) / aCyl);
           hitC = (t1 > t0);
         }
       }
       if (hitC) {
-        float y0 = ro.y + rd.y * t0, y1 = ro.y + rd.y * t1;
-        /* Generous vertical cap (vm.y - 1.5 .. vm.y + 32.0) strictly outside where vert fades to 0.0 (28.0)! */
-        if (max(y0, y1) > vm.y - 1.5 && min(y0, y1) < vm.y + 32.0) {
-          ventMask |= (1u << k);
-          minT0 = min(minT0, t0);
-          maxT1 = max(maxT1, t1);
+        /* Intersect ray segment with plume vertical slab [vm.y - 0.45 .. vm.y + 24.5] */
+        if (abs(rd.y) > 1e-5) {
+          float tyA = (vm.y - 0.45 - ro.y) / rd.y;
+          float tyB = (vm.y + 24.5 - ro.y) / rd.y;
+          t0 = max(t0, min(tyA, tyB));
+          t1 = min(t1, max(tyA, tyB));
+        } else if (ro.y < vm.y - 0.45 || ro.y > vm.y + 24.5) {
+          t1 = -1.0;
+        }
+        if (t1 > t0) {
+          /* Tight cone pre-cull: reject rays that only graze outside the actual cone width at max slab height */
+          float dyHi = clamp(max(ro.y + rd.y * t0, ro.y + rd.y * t1) - vm.y, 0.0, 24.5);
+          float rConeMax = vm.w * 1.25 + dyHi * 0.42 + 2.10;
+          float tMid = (aCyl > 1e-6) ? clamp(-dot(oc, rd.xz) / aCyl, t0, t1) : t0;
+          vec2 dMin = oc + rd.xz * tMid;
+          if (dot(dMin, dMin) < rConeMax * rConeMax) {
+            ventMask |= (1u << k);
+            minT0 = min(minT0, t0);
+            maxT1 = max(maxT1, t1);
+          }
         }
       }
     }
 
     if (ventMask == 0u) return vec4(bgMist, 1.0);
 
-    /* Concentrate 36 jittered steps strictly across the active billowing plume span [minT0..maxT1]! */
-    float span0 = max(0.0, minT0 - 0.5);
-    float span1 = min(marchEnd, maxT1 + 0.5);
-    const int STEPS = 36;
-    float dt = max(span1 - span0, 0.5) / float(STEPS);
+    /* 3. Fast 28-Step 1-Tap Raymarch through Seamlessly Y-Periodic 3D Navier-Stokes Plume Volume
+     *    (uPlume3D = 96x144x96 RGBA16F in GPU L2 cache: R=density, G=temperature, B=3D soot_ao, A=vorticity!) */
+    float span0 = max(0.0, minT0 - 0.35);
+    float span1 = min(marchPlumeEnd, maxT1 + 0.35);
+    const int STEPS = 28;
+    float dt = max(span1 - span0, 0.45) / float(STEPS);
     vec3 scat = vec3(0.0);
     float tr = 1.0;
 
@@ -2054,12 +2274,12 @@ vec4 marchAtmosphere(vec3 ro, vec3 rd, float maxT, int act, float t, float jit) 
       vec3 p = ro + rd * s;
 
       float dens = 0.0;
-      float mouthHeat = 0.0;
-      float climbGlow = 0.0;
+      float tempAcc = 0.0;
+      float aoAcc = 0.0;
+      float vortAcc = 0.0;
+      float mouthAcc = 0.0;
+      float climbAcc = 0.0;
       float avgH = 0.0;
-      vec3 uvwMain = p * 0.088 - vec3(0.0, t * 0.34, 0.0);
-      vec4 pv = vec4(0.0);
-      bool sampledPv = false;
 
       uint m = ventMask;
       while (m != 0u) {
@@ -2067,36 +2287,61 @@ vec4 marchAtmosphere(vec3 ro, vec3 rd, float maxT, int act, float t, float jit) 
         m &= (m - 1u);
         vec4 vm = getVentMouth(vk);
         vec3 d = p - vm.xyz;
-        if (d.y > -0.60 && d.y < 29.0) {
+        if (d.y > -0.35 && d.y < 24.2) {
           float dy = max(d.y, 0.0);
-          /* Wide towering billowing cauliflower black-smoker plume strictly fading to 0 inside cylinder bounds! */
-          float coneR = vm.w * 0.88 + dy * 0.38 + 0.72 * sin(dy * 0.32 - t * 0.85 + float(vk));
-          vec2 drift = vec2(sin(dy * 0.14 + t * 0.48 + float(vk)), cos(dy * 0.12 + t * 0.40 + float(vk) * 0.7)) * dy * 0.11;
-          float rrRaw = length(d.xz - drift) / max(coneR, 0.32);
-          if (rrRaw < 1.38) {
-            if (!sampledPv) { pv = textureLod(uPlume3D, uvwMain, 0.0); sampledPv = true; }
-            float turbR = rrRaw + (pv.b - 0.5) * 0.80 + (pv.g - 0.5) * 0.34;
-            float radial = 1.0 - smoothstep(0.18, 1.05, turbR);
-            float vert = sstep(-0.55, 0.35, d.y) * (1.0 - sstep(17.5, 28.0, d.y));
-            float billow = smoothstep(0.12, 0.68, pv.r * 0.68 + pv.g * 0.40);
-            float pd = radial * vert * billow * 4.8;
-            dens += pd;
-            /* Tight blazing molten core right at crater throat (0..2.6m) + warm climbing ruby-orange underglow (0..13m)! */
-            float mH = exp(-dy * 1.10) * (1.0 - smoothstep(0.0, 0.82, rrRaw));
-            float cG = exp(-dy * 0.19) * (1.0 - smoothstep(0.12, 1.15, rrRaw));
-            mouthHeat += pd * mH * 1.45;
-            climbGlow += pd * cG;
-            avgH += pd * dy;
+          /* Zero drift at crater lip; gentle abyssal current sway ONLY well above the open crater! */
+          float driftGrow = smoothstep(1.2, 6.5, dy);
+          vec2 drift = vec2(
+            sin(dy * 0.14 + t * 0.42 + float(vk) * 1.73),
+            cos(dy * 0.12 + t * 0.36 + float(vk) * 1.19)
+          ) * (dy * 0.058 * driftGrow);
+          vec2 relXZ = d.xz - drift;
+          /* Tight crater nozzle at d.y=0 -> blossoms 4.5-6x wide right in frame into churning cauliflower mushroom clouds! */
+          float halfW = vm.w * 1.15 + dy * 0.34 + 1.85 * smoothstep(0.45, 4.8, dy);
+          float r2 = dot(relXZ, relXZ);
+          if (r2 < halfW * halfW * 0.94) {
+            /* Per-vent golden-angle yaw + slow spiral turn -> 14 visually distinct 3D Navier-Stokes plumes */
+            float ang = float(vk) * 2.399963 + dy * 0.045 - t * 0.06;
+            float cs = cos(ang), sn = sin(ang);
+            vec2 uXZ = (vec2(relXZ.x * cs - relXZ.y * sn, relXZ.x * sn + relXZ.y * cs) / max(halfW, 0.22)) * 0.5 + 0.5;
+            /* Single hardware-trilinear Y-periodic scrolling tap (CLAMP-XZ + REPEAT-Y -> ZERO grain, 3x faster!) */
+            float yScroll = dy * 0.068 - t * 0.145 + float(vk) * 0.29;
+            vec4 fl = textureLod(uPlume3D, vec3(uXZ.x, yScroll, uXZ.y), 0.0);
+
+            if (fl.r > 0.015) {
+              /* Strict open-crater nozzle mask at rim (d.y <= 0.35m) guarantees ZERO side-of-pillar smoke leakage! */
+              float nozzleR = vm.w * 0.92 + dy * 1.05;
+              float nozzleMask = sstep(-0.32, 0.14, d.y) * (1.0 - sstep(0.74, 1.02, length(d.xz) / max(nozzleR, 0.22)));
+              float topFade = 1.0 - sstep(16.5, 24.0, d.y);
+              /* Thick sculpted black-smoker cauliflower opacity */
+              float pd = fl.r * (0.88 + 0.38 * fl.a) * nozzleMask * topFade * 4.8;
+
+              dens    += pd;
+              tempAcc += pd * fl.g;
+              aoAcc   += pd * fl.b;
+              vortAcc += pd * fl.a;
+              float rrNoz = sqrt(r2) / max(vm.w * 1.05 + dy * 0.34, 0.22);
+              /* Vivid magma crater core strictly in 0..2.2m mouth (zero whiteout blowtorch!) */
+              float mH = exp(-dy * 1.18) * (0.48 + 0.52 * fl.g) * (1.0 - smoothstep(0.10, 0.92, rrNoz));
+              /* Warm fiery lava & vent under-lighting climbing up turbulent undersides (1..11m) */
+              float cG = exp(-dy * 0.165) * (0.40 + 0.60 * fl.g);
+              mouthAcc += pd * mH;
+              climbAcc += pd * cG;
+              avgH     += pd * dy;
+            }
           }
         }
       }
 
-      if (dens > 0.03) {
-        float dDown = textureLod(uPlume3D, uvwMain + vec3(0.0, -0.10, 0.0), 0.0).r;
-        float dUp   = textureLod(uPlume3D, uvwMain + vec3(0.0,  0.11, 0.0), 0.0).r;
-        float hMean = avgH / max(dens, 1e-4);
-        float powder = (1.0 - exp(-dens * 1.65)) * (0.28 + 0.72 * exp(-dDown * 2.8));
-        float topRim = exp(-dUp * 3.0) * (0.35 + 0.65 * smoothstep(2.0, 10.0, hMean));
+      if (dens > 0.025) {
+        float invD   = 1.0 / max(dens, 1e-4);
+        float tempM  = tempAcc  * invD;
+        float aoM    = aoAcc    * invD;
+        float vortM  = vortAcc  * invD;
+        float mouthM = mouthAcc * invD;
+        float climbM = climbAcc * invD;
+        float hMean  = avgH     * invD;
+        float distFade = smoothstep(76.0, 22.0, s);
 
         // === [OWNER: lava-specialist] ===
         float lz = p.z - WZ_MAGMA;
@@ -2105,21 +2350,26 @@ vec4 marchAtmosphere(vec3 ro, vec3 rd, float maxT, int act, float t, float jit) 
         float rG = exp(-dR * 0.17) * (0.90 + 0.24 * bass);
         // === [/OWNER: lava-specialist] ===
 
-        /* Dense charcoal-obsidian cauliflower billows: fiery throat -> ruby-orange internal creases -> teal crest rims! */
-        vec3 sootAmb = vec3(0.007, 0.012, 0.020);
-        vec3 throatFire = vec3(4.2, 0.78, 0.10) * (mouthHeat * 1.85);
-        vec3 internalScatter = vec3(2.6, 0.36, 0.04) * (climbGlow * 0.44 + rG * 0.22) * powder;
-        vec3 tealZenithRim = vec3(0.048, 0.28, 0.46) * topRim * (0.65 + 0.35 * hgPhase(dot(rd, vec3(0.0, 1.0, 0.0)), 0.42));
-        vec3 lit = sootAmb + throatFire + internalScatter + tealZenithRim;
+        /* Authentic Deep-Ocean Black-Smoker Optics (Blue Planet II):
+         * Deep obsidian crevices vs moody slate-blue billows -> vivid amber crater core (0..2.2m) ->
+         * fiery copper-rust under-lighting (1.5..10m) -> luminous steel-blue/glacial-cyan upper crests! */
+        float underMask = 0.22 + 0.78 * pow(sat(1.0 - aoM * 0.80), 1.10);
+        float crestRim  = pow(sat(aoM), 1.15) * (0.28 + 0.72 * smoothstep(1.2, 6.5, hMean)) * (0.62 + 0.68 * vortM);
 
-        float a = 1.0 - exp(-dens * dt * 1.52);
+        vec3 sootAmb = mix(vec3(0.008, 0.013, 0.022), vec3(0.052, 0.094, 0.145), pow(sat(aoM), 1.18)) * (0.45 + 0.55 * distFade);
+        vec3 throatFire = vec3(3.15, 0.70, 0.09) * (mouthM * (1.18 + 0.22 * kick) * distFade);
+        vec3 emberUnder = vec3(2.35, 0.44, 0.06) * (climbM * (0.82 + 0.42 * tempM) * distFade + rG * 0.32) * underMask * (0.55 + 0.45 * vortM);
+        vec3 tealZenithRim = vec3(0.14, 0.58, 0.88) * crestRim * (0.55 + 0.45 * hgPhase(dot(rd, vec3(0.0, 1.0, 0.0)), 0.44)) * (0.42 + 0.58 * distFade);
+        vec3 lit = sootAmb + throatFire + emberUnder + tealZenithRim;
+
+        float a = 1.0 - exp(-dens * dt * 1.88);
         scat += tr * lit * a;
         tr *= (1.0 - a);
-        if (tr < 0.02) break;
+        if (tr < 0.03) break;
       }
     }
     return vec4(scat + bgMist * (0.35 + 0.65 * tr), tr);
-    // === [/OWNER: magma-cryo-designer] ===
+    // === [/OWNER: fluid-magma-specialist] ===
   }
 
   /* Crisp High-Contrast Volumetric RT-Shadowed Sunbeams slicing through Deep Clear Ocean (ZERO milky haze!) */
@@ -2232,41 +2482,48 @@ vec4 marchAtmosphere(vec3 ro, vec3 rd, float maxT, int act, float t, float jit) 
     return vec4(scat, 1.0);
   }
 
+  // === [OWNER: atlas-reef-specialist] ===
   if (act == 4) {
-    /* ACT V HALOCLINE: 18-step RT-Shadowed Raking Diagonal Cenote Cathedral Skylight Shafts + Crisp Sub-Brine Rays! */
-    float marchEnd = min(maxT, 42.0);
-    const int STEPS = 18;
+    /* ACT V HALOCLINE: Constant 12-step VGPR-lean RT-Shadowed Diagonal Oculus Volumetric Caustic Skylight Shafts
+     * piercing straight down past the twin medusas + Subtle Halocline Density-Mixing Tendrils! (zero atan/pow inside rayQuery!) */
+    float marchEnd = min(maxT, ro.y < -0.15 ? 26.0 : 40.0);
+    const int STEPS = 12;
     float dt = marchEnd / float(STEPS);
-    float phase = hgPhase(dot(rd, sunDir), 0.68) * 1.15 + 0.18;
+    float phase = hgPhase(dot(rd, sunDir), 0.68) * 1.25 + 0.34;
     vec3 scat = vec3(0.0);
     for (int i = 0; i < STEPS; i++) {
       float s = (float(i) + jit) * dt;
       vec3 p = ro + rd * s;
       if (p.y >= 0.0) {
-        float sh = traceShadow(p, sunDir, 0.14, 48.0);
-        if (sh > 0.5) {
-          /* Dramatic diagonal raking skylight shaft ribbons pouring from carved cenote oculus behind jellies! */
-          vec2 proj = p.xz - sunDir.xz * (p.y / max(sunDir.y, 0.3));
-          float rayN = textureLod(uNoise3D, vec3(proj * 0.12, t * 0.014), 0.0).r;
-          float rayN2 = textureLod(uNoise3D, vec3(proj * 0.26 + vec2(0.37, 0.19), 0.4), 0.0).g;
-          float streak = 0.14 + 1.85 * pow(rayN * 0.58 + rayN2 * 0.42, 2.4);
-          float hFade = sstep(22.0, 9.0, p.y) * (0.55 + 0.45 * exp(-p.y * 0.05));
-          vec3 beamCol = mix(vec3(0.42, 1.15, 1.58), vec3(0.92, 0.98, 1.18), 0.42);
-          scat += beamCol * streak * hFade * phase * exp(-sigma * s) * dt * 0.048;
+        if (ro.y >= -0.15) {
+          vec3 extS = exp(-sigma * s);
+          if (traceShadow(p, sunDir, 0.14, 46.0) > 0.5) {
+            /* Distinct diagonal volumetric caustic skylight shafts streaming cleanly through cenote oculus past medusas! */
+            vec2 proj = (p.xz - vec2(0.0, WZ_BRINE)) - sunDir.xz * ((22.5 - p.y) / max(sunDir.y, 0.3));
+            float inBeam = exp(-dot(proj, proj) / 145.0);
+            float rayN = textureLod(uNoise3D, vec3(proj * 0.12, t * 0.015), 0.0).r;
+            vec3 c1 = textureLod(uCaustic, proj * 0.068, 0.0).rgb;
+            vec3 shaftCol = vec3(0.30, 0.94, 1.16) * (0.22 + 1.55 * rayN * rayN) + c1 * vec3(0.34, 0.88, 1.04);
+            float hFade = sstep(0.28, 1.85, p.y) * sstep(22.5, 11.0, p.y);
+            scat += shaftCol * inBeam * hFade * phase * extS * dt * 0.064;
+          }
+          /* Subtle 1-tap shimmering halocline density-mixing tendrils curling gently at y=0.04..1.25m */
+          if (p.y < 1.25 && dot(p.xz - vec2(0.0, WZ_BRINE), p.xz - vec2(0.0, WZ_BRINE)) < 440.0) {
+            float wisp = textureLod(uNoise3D, vec3(p.x * 0.095 + t * 0.022, p.y * 0.48 - t * 0.012, (p.z - WZ_BRINE) * 0.095 - t * 0.018), 0.0).g;
+            scat += vec3(0.06, 0.42, 0.48) * (sstep(0.03, 0.22, p.y) * exp(-p.y * 2.4) * sstep(0.50, 0.86, wisp)) * extS * dt * 0.020;
+          }
         }
       } else {
         /* Restrained underwater emerald-gold cathedral beams slicing through dark crystal abyss! */
-        float sh = traceShadow(p, sunDir, 0.14, 52.0);
-        if (sh > 0.5) {
+        if (traceShadow(p, sunDir, 0.14, 50.0) > 0.5) {
           vec3 bc = brineCaustic(p, t);
-          float depthFade = exp(-max(-p.y, 0.0) * 0.18);
-          vec3 subCol = vec3(0.08, 0.58, 0.52) * 0.28 + bc * 0.85;
-          scat += subCol * depthFade * phase * exp(-vec3(0.082, 0.036, 0.068) * s) * dt * 0.014;
+          scat += (vec3(0.08, 0.58, 0.52) * 0.28 + bc * 0.85) * exp(-max(-p.y, 0.0) * 0.18) * phase * exp(-vec3(0.082, 0.036, 0.068) * s) * dt * 0.018;
         }
       }
     }
     return vec4(scat, 1.0);
   }
+  // === [/OWNER: atlas-reef-specialist] ===
   /* === [/OWNER: halocline-designer] === */
 
   // === [OWNER: aurora-optics-designer] ===
@@ -2393,10 +2650,11 @@ vec3 evalWaterLife(vec3 ro, vec3 rd, float volT, int act, float t, vec3 sunDir, 
       if (h3.x > thresh) {
         vec3 wob = vec3(sin(t * 0.72 + h3.y * TAU), cos(t * 0.58 + h3.z * TAU), sin(t * 0.64 + h4.x * TAU)) * 0.14;
         vec3 sp = (cell + 0.14 + 0.72 * h3 + wob) * cs - drift;
-        /* === [OWNER: halocline-designer] === */
-        /* In Act IV Halocline, keep upper water ultra-clear & let luminous emerald specks drift through the sunken crystal garden! */
-        bool validY = (act == 4) ? (sp.y < 1.8 && sp.y > -7.5) : (sp.y < -0.18);
-        /* === [/OWNER: halocline-designer] === */
+        /* === [OWNER: atlas-reef-specialist] === */
+        /* Hemisphere-isolated Act 4 water life: skips sub-brine specks above mirror & skips upper specks below mirror! */
+        bool validY = (act == 4) ? ((ro.y < -0.1) ? (sp.y < -0.05 && sp.y > -7.5) : (sp.y > 0.08 && sp.y < 15.5))
+                                 : (sp.y < -0.18);
+        /* === [/OWNER: atlas-reef-specialist] === */
         if (validY) {
           float proj = dot(sp - ro, rd);
           if (proj > tStart && proj < tEnd) {
@@ -2468,8 +2726,19 @@ vec3 evalWaterLife(vec3 ro, vec3 rd, float volT, int act, float t, vec3 sunDir, 
                 float hot = step(0.86, h4.z);
                 mCol = mix(vec3(0.14, 0.11, 0.09), vec3(2.4, 0.68, 0.12), hot);
               } else if (act == 4) {
-                float iface = exp(-abs(sp.y) * 1.35);
-                mCol = mix(vec3(0.06, 0.24, 0.30), vec3(0.14, 0.76, 0.84), iface * (0.4 + 0.6 * h4.z));
+                // === [OWNER: atlas-reef-specialist] ===
+                if (sp.y >= 0.0) {
+                  /* Lean zero-texture-stall above-brine cenote marine snow & glinting cave copepods lit by oculus shafts! */
+                  vec2 cProj = (sp.xz - vec2(0.0, WZ_BRINE)) - sunDir.xz * ((22.5 - sp.y) / max(sunDir.y, 0.3));
+                  float inOc = exp(-dot(cProj, cProj) / 145.0);
+                  float copeGlint = step(0.84, h4.z) * pow(max(0.5 + 0.5 * sin(t * (3.2 + 3.5 * h4.x) + h3.y * TAU), 0.0), 10.0);
+                  mCol = mix(vec3(0.03, 0.16, 0.22), vec3(0.42, 0.94, 1.04) * (0.65 + 0.45 * h4.y) * (0.45 + 0.45 * sunFwd), inOc)
+                       + vec3(0.75, 1.05, 1.15) * copeGlint * (0.45 + 1.65 * inOc);
+                } else {
+                  float iface = exp(-abs(sp.y) * 1.35);
+                  mCol = mix(vec3(0.06, 0.24, 0.30), vec3(0.14, 0.76, 0.84), iface * (0.4 + 0.6 * h4.z));
+                }
+                // === [/OWNER: atlas-reef-specialist] ===
               } else {
                 /* Twilight: delicate bioluminescent copepod flickers + faint organic wisps (never dry white dust!) */
                 float bio = step(0.80, h4.z);
@@ -2494,7 +2763,9 @@ vec3 evalWaterLife(vec3 ro, vec3 rd, float volT, int act, float t, vec3 sunDir, 
             (cell.y + rise) * cs - drift.y,
             (cell.z + 0.2 + 0.6 * h3.z) * cs + (0.08 + 0.03 * bf) * cos(t * 3.4 + rise * TAU + bf * 1.4)
           );
-          if (bp.y < -0.15) {
+          // === [OWNER: atlas-reef-specialist] ===
+          if (act == 4 ? (ro.y < -0.1 ? bp.y < -0.15 : (bp.y > 0.15 && bp.y < 14.0)) : bp.y < -0.15) {
+          // === [/OWNER: atlas-reef-specialist] ===
             float proj = dot(bp - ro, rd);
             if (proj > tStart && proj < tEnd) {
               vec3 boff = (ro + rd * proj) - bp;
@@ -2613,7 +2884,9 @@ void main() {
       float riftH = exp(-hLat * 0.24) * sstep(hry + 11.0, hry + 0.5, hp.y);
       // === [/OWNER: lava-specialist] ===
       float ventH = 0.0;
-      for (uint vk = 0u; vk < 24u; vk += 3u) {
+      // === [OWNER: fluid-magma-specialist] ===
+      for (uint vk = 0u; vk < 14u; vk += 2u) {
+      // === [/OWNER: fluid-magma-specialist] ===
         vec4 vm = getVentMouth(vk);
         float dy = hp.y - vm.y;
         if (dy > -0.5 && dy < 14.0) {
@@ -2725,29 +2998,36 @@ void main() {
       if (rHit) {
         vec3 ra, rn; float rr;
         reflCol = shadeHitDirect(rh, reflD, act, t, rng, ra, rr, rn);
-        vec3 rSig = fromAbove ? vec3(0.044, 0.024, 0.018) : vec3(0.082, 0.036, 0.068);
-        vec3 rAmb = fromAbove ? vec3(0.003, 0.015, 0.030) : vec3(0.004, 0.022, 0.020);
+        // === [OWNER: atlas-reef-specialist] ===
+        vec3 rSig = fromAbove ? vec3(0.064, 0.024, 0.019) : vec3(0.082, 0.036, 0.068);
+        vec3 rAmb = fromAbove ? vec3(0.005, 0.032, 0.044) : vec3(0.004, 0.022, 0.020);
         vec3 rExt = exp(-rSig * rh.t);
         reflCol = reflCol * rExt + rAmb * (1.0 - rExt);
+        /* Rich obsidian-emerald mirror glass attenuation on reflected cavern vault BEFORE twin-jelly composite ->
+         * keeps mirror velvety dark & V HALOCLINE title razor-crisp while jellies gleam vividly! */
+        if (fromAbove) reflCol *= vec3(0.36, 0.50, 0.54);
+        // === [/OWNER: atlas-reef-specialist] ===
       } else if (fromAbove) {
         /* Luminous moonlit cenote skylight oculus shining straight into the dark liquid mirror! */
         float sd = max(dot(reflD, sunDir), 0.0);
-        reflCol = mix(vec3(0.03, 0.14, 0.24), vec3(0.42, 0.94, 1.25), pow(sat(reflD.y), 0.7))
-                + vec3(0.95, 1.40, 1.68) * pow(sd, 12.0) * 0.95;
+        reflCol = mix(vec3(0.02, 0.10, 0.16), vec3(0.24, 0.56, 0.72), pow(sat(reflD.y), 0.7))
+                + vec3(0.55, 0.84, 1.02) * pow(sd, 12.0) * 0.65;
       } else {
         reflCol = vec3(0.004, 0.024, 0.022);
       }
       if (fromAbove) {
         vec4 rJelly = marchCreatures(pp + N * 0.05, reflD, rHit ? rh.t : 56.0, act, t, rand1(rng));
         reflCol = reflCol * rJelly.a + rJelly.rgb;
-        /* 0-ray analytical reflected cenote oculus shaft glow (saves ~0.9ms vs RT loop & silky smooth!) */
-        if (reflD.y > 0.02) {
-          float tMid = clamp(9.5 / max(reflD.y, 0.12), 1.0, rHit ? rh.t : 32.0);
+        /* Subtle restrained reflected oculus glow (ZERO bright white wash over V HALOCLINE title!) */
+        if (reflD.y > 0.10) {
+          float tMid = clamp(9.5 / max(reflD.y, 0.14), 1.0, rHit ? rh.t : 30.0);
           vec3 mp = pp + reflD * (tMid * 0.5);
-          vec2 proj = (mp.xz - vec2(0.0, WZ_BRINE)) - sunDir.xz * (mp.y / max(sunDir.y, 0.3));
-          float inOc = exp(-dot(proj, proj) / 96.0);
-          float rN = textureLod(uNoise3D, vec3(proj * 0.12, t * 0.014), 0.0).r;
-          reflCol += vec3(0.22, 0.62, 0.86) * inOc * (0.25 + 0.75 * rN * rN) * sstep(0.02, 0.22, reflD.y) * 0.42;
+          // === [OWNER: atlas-reef-specialist] ===
+          vec2 proj = (mp.xz - vec2(0.0, WZ_BRINE)) - sunDir.xz * ((22.5 - mp.y) / max(sunDir.y, 0.3));
+          float inOc = exp(-dot(proj, proj) / 110.0);
+          float rN = textureLod(uNoise3D, vec3(proj * 0.11, t * 0.016), 0.0).r;
+          reflCol += vec3(0.10, 0.36, 0.48) * inOc * (0.30 + 0.70 * rN * rN) * sstep(0.10, 0.30, reflD.y) * 0.24;
+          // === [/OWNER: atlas-reef-specialist] ===
         }
       }
 
@@ -2769,7 +3049,9 @@ void main() {
           vec3 bAmb = fromAbove ? vec3(0.004, 0.024, 0.022) : vec3(0.005, 0.024, 0.044);
           vec3 bExt = exp(-bSig * th.t);
           refrCol = refrCol * bExt + bAmb * (1.0 - bExt);
-          if (fromAbove) refrCol *= 0.44;
+          // === [OWNER: atlas-reef-specialist] ===
+          if (fromAbove) refrCol *= 0.28;
+          // === [/OWNER: atlas-reef-specialist] ===
         } else if (!fromAbove) {
           /* Looking UP through Halocline Snell's Window into the blazing moonlit cenote skylight oculus! */
           float sd = max(dot(refrD, sunDir), 0.0);
@@ -2936,13 +3218,13 @@ void main() {
           }
           // === [/OWNER: lava-specialist] ===
         } else if (rh.mat == MAT_SULFIDE_CHIMNEY) {
-          // === [OWNER: lava-specialist] ===
-          float thr = sstep(0.92, 0.99, rh.uv.y);
+          // === [OWNER: lava-specialist + fluid-magma-specialist] ===
+          float thr = ((rh.seed >= 300u && rh.seed < 340u) ? 1.0 : 0.0) * sstep(0.92, 0.99, rh.uv.y);
           float rlz = rh.pos.z - WZ_MAGMA;
           float rLat = max(abs(rh.pos.x - lavaRiverX(rlz)) - lavaRiverW(rlz) * 0.72, 0.0);
           float dF = length(vec2(rLat, rh.pos.y - lavaRiverY(rlz)));
           rCol = vec3(0.05, 0.035, 0.03) + vec3(1.5, 0.36, 0.06) * exp(-dF * 0.15) + blackbody(1050.0 + 1250.0 * thr) * thr * 1.3;
-          // === [/OWNER: lava-specialist] ===
+          // === [/OWNER: lava-specialist + fluid-magma-specialist] ===
         } else if (rh.mat == MAT_TUBEWORM) {
           rCol = (rh.uv.y >= 0.70) ? vec3(0.92, 0.10, 0.04) : vec3(0.42, 0.36, 0.28);
         } else {

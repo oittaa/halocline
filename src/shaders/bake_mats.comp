@@ -323,6 +323,10 @@ void evalMat(int layer, vec2 uv, out vec3 alb, out float ao, out float rough, ou
 void main() {
   ivec3 id = ivec3(gl_GlobalInvocationID);
   if (id.x >= MAT_SZ || id.y >= MAT_SZ || id.z >= 8) return;
+  // === [OWNER: atlas-reef-specialist] ===
+  /* Layers 0 & 1 (plus new Layers 8 & 9) are synthesized on 16 CPU threads in RAM by src/tex_synth.h! */
+  if (id.z == 0 || id.z == 1) return;
+  // === [/OWNER: atlas-reef-specialist] ===
   vec2 uv = (vec2(id.xy) + 0.5) / float(MAT_SZ);
   int layer = id.z;
 

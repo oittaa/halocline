@@ -10,7 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { NRC_NL = 5, NRC_MAXS = 1 << 17 };
+// === [OWNER: fluid-magma-specialist] ===
+enum { NRC_NL = 5, NRC_MAXS = 1 << 17, NRC_SNAP_ACTS = 7 };
+// === [/OWNER: fluid-magma-specialist] ===
 static const int nrc_rows[NRC_NL] = { 64, 64, 64, 64, 16 };
 static const int nrc_cols[NRC_NL] = { 64, 64, 64, 64, 64 };
 
@@ -22,6 +24,16 @@ typedef struct {
   int enabled;
   VkBuf w16, w32, m32, v32, g32, b16, bw, bm, bv, bg, sf, st;
   VkBuf e32, w16e, be, b16e;
+  // === [OWNER: fluid-magma-specialist] ===
+  VkBuf init_w32;
+  VkBuf snap_w32, snap_e32, snap_w16, snap_w16e;
+  VkBuf snap_bw, snap_be, snap_b16, snap_b16e;
+  uint32_t snap_stride32, snap_stride16, snap_stride_bf, snap_stride_b16;
+  int snap_ready[NRC_SNAP_ACTS];
+  int active_snap_act;
+  double warm_sec;
+  double snap_vram_mb;
+  // === [/OWNER: fluid-magma-specialist] ===
   uint32_t off16[NRC_NL], off32[NRC_NL], sz16[NRC_NL], sz32[NRC_NL], n32;
   size_t tot16, tot32;
   VkPipeline p_train, p_adam;
@@ -130,6 +142,25 @@ static void nrc_init(VkDevice dev, VkDescriptorPool dpool, int enable_nrc) {
 
   N->w32  = vk_mkbuf(N->tot32, 0); vk_upload(&N->w32, w, N->tot32);
   N->e32  = vk_mkbuf(N->tot32, 0); vk_upload(&N->e32, w, N->tot32);
+  // === [OWNER: fluid-magma-specialist] ===
+  /* Retain clean He-uniform fp32 initialization + allocate 7 per-act converged weight snapshot banks (~1.5 MiB VRAM!) */
+  N->init_w32 = vk_mkbuf(N->tot32, 0); vk_upload(&N->init_w32, w, N->tot32);
+  N->active_snap_act = -1;
+  N->snap_stride32   = (uint32_t)((N->tot32 + 255u) & ~255u);
+  N->snap_stride16   = (uint32_t)((N->tot16 + 255u) & ~255u);
+  N->snap_stride_bf  = 320u * 4u;
+  N->snap_stride_b16 = 1024u;
+  N->snap_w32  = vk_mkbuf((VkDeviceSize)N->snap_stride32   * NRC_SNAP_ACTS, 0); vk_zero(&N->snap_w32);
+  N->snap_e32  = vk_mkbuf((VkDeviceSize)N->snap_stride32   * NRC_SNAP_ACTS, 0); vk_zero(&N->snap_e32);
+  N->snap_w16  = vk_mkbuf((VkDeviceSize)N->snap_stride16   * NRC_SNAP_ACTS, 0); vk_zero(&N->snap_w16);
+  N->snap_w16e = vk_mkbuf((VkDeviceSize)N->snap_stride16   * NRC_SNAP_ACTS, 0); vk_zero(&N->snap_w16e);
+  N->snap_bw   = vk_mkbuf((VkDeviceSize)N->snap_stride_bf  * NRC_SNAP_ACTS, 0); vk_zero(&N->snap_bw);
+  N->snap_be   = vk_mkbuf((VkDeviceSize)N->snap_stride_bf  * NRC_SNAP_ACTS, 0); vk_zero(&N->snap_be);
+  N->snap_b16  = vk_mkbuf((VkDeviceSize)N->snap_stride_b16 * NRC_SNAP_ACTS, 0); vk_zero(&N->snap_b16);
+  N->snap_b16e = vk_mkbuf((VkDeviceSize)N->snap_stride_b16 * NRC_SNAP_ACTS, 0); vk_zero(&N->snap_b16e);
+  N->snap_vram_mb = (double)(N->init_w32.sz + N->snap_w32.sz + N->snap_e32.sz + N->snap_w16.sz + N->snap_w16e.sz
+                           + N->snap_bw.sz + N->snap_be.sz + N->snap_b16.sz + N->snap_b16e.sz) / (1024.0 * 1024.0);
+  // === [/OWNER: fluid-magma-specialist] ===
   free(w);
 
   N->m32  = vk_mkbuf(N->tot32, 0); vk_zero(&N->m32);
@@ -248,3 +279,90 @@ static void nrc_record_step(VkCommandBuffer c, uint32_t nslots) {
   nrc_conv_16(c, 0);
   vk_barrier_all(c);
 }
+
+// === [OWNER: fluid-magma-specialist] ===
+/* Reset live NRC weights & Adam optimizer cleanly back to He-uniform init (used between per-act pre-warm bursts) */
+static void nrc_reset_to_init(void) {
+  NrcState *N = &g_nrc;
+  if (!N->enabled) return;
+  VkCommandBuffer c = vk_oneshot_begin();
+  VkBufferCopy r32 = { 0, 0, N->tot32 };
+  vkCmdCopyBuffer(c, N->init_w32.b, N->w32.b, 1, &r32);
+  vkCmdCopyBuffer(c, N->init_w32.b, N->e32.b, 1, &r32);
+  vkCmdFillBuffer(c, N->m32.b,  0, VK_WHOLE_SIZE, 0);
+  vkCmdFillBuffer(c, N->v32.b,  0, VK_WHOLE_SIZE, 0);
+  vkCmdFillBuffer(c, N->g32.b,  0, VK_WHOLE_SIZE, 0);
+  vkCmdFillBuffer(c, N->bw.b,   0, VK_WHOLE_SIZE, 0);
+  vkCmdFillBuffer(c, N->be.b,   0, VK_WHOLE_SIZE, 0);
+  vkCmdFillBuffer(c, N->bm.b,   0, VK_WHOLE_SIZE, 0);
+  vkCmdFillBuffer(c, N->bv.b,   0, VK_WHOLE_SIZE, 0);
+  vkCmdFillBuffer(c, N->bg.b,   0, VK_WHOLE_SIZE, 0);
+  vkCmdFillBuffer(c, N->b16.b,  0, VK_WHOLE_SIZE, 0);
+  vkCmdFillBuffer(c, N->b16e.b, 0, VK_WHOLE_SIZE, 0);
+  vk_barrier_all(c);
+  nrc_conv_16(c, 1);
+  vk_barrier_all(c);
+  vk_oneshot_end(c);
+  N->step = 0;
+  N->active_snap_act = -1;
+}
+
+/* Save current converged NRC weights (fp32 master + EMA + fp16 Tensor Core layouts) into act slot [0..6] */
+static void nrc_save_act_snapshot(int act) {
+  NrcState *N = &g_nrc;
+  if (!N->enabled || act < 0 || act >= NRC_SNAP_ACTS) return;
+  VkCommandBuffer c = vk_oneshot_begin();
+  VkDeviceSize o32  = (VkDeviceSize)act * N->snap_stride32;
+  VkDeviceSize o16  = (VkDeviceSize)act * N->snap_stride16;
+  VkDeviceSize obf  = (VkDeviceSize)act * N->snap_stride_bf;
+  VkDeviceSize ob16 = (VkDeviceSize)act * N->snap_stride_b16;
+  VkBufferCopy r32  = { 0, o32,  N->tot32 };
+  VkBufferCopy r16  = { 0, o16,  N->tot16 };
+  VkBufferCopy rbf  = { 0, obf,  N->snap_stride_bf };
+  VkBufferCopy rb16 = { 0, ob16, N->snap_stride_b16 };
+  vkCmdCopyBuffer(c, N->w32.b,  N->snap_w32.b,  1, &r32);
+  vkCmdCopyBuffer(c, N->e32.b,  N->snap_e32.b,  1, &r32);
+  vkCmdCopyBuffer(c, N->w16.b,  N->snap_w16.b,  1, &r16);
+  vkCmdCopyBuffer(c, N->w16e.b, N->snap_w16e.b, 1, &r16);
+  vkCmdCopyBuffer(c, N->bw.b,   N->snap_bw.b,   1, &rbf);
+  vkCmdCopyBuffer(c, N->be.b,   N->snap_be.b,   1, &rbf);
+  vkCmdCopyBuffer(c, N->b16.b,  N->snap_b16.b,  1, &rb16);
+  vkCmdCopyBuffer(c, N->b16e.b, N->snap_b16e.b, 1, &rb16);
+  vk_barrier_all(c);
+  vk_oneshot_end(c);
+  N->snap_ready[act] = 1;
+  N->active_snap_act = act;
+}
+
+/* Instant (~0.005 ms) GPU-side per-act snapshot restore on act cuts or --shot jumps -> 100% converged GI on frame 0! */
+static void nrc_record_restore_act(VkCommandBuffer c, int act) {
+  NrcState *N = &g_nrc;
+  if (!N->enabled || act < 0 || act >= NRC_SNAP_ACTS || !N->snap_ready[act]) return;
+  VkDeviceSize o32  = (VkDeviceSize)act * N->snap_stride32;
+  VkDeviceSize o16  = (VkDeviceSize)act * N->snap_stride16;
+  VkDeviceSize obf  = (VkDeviceSize)act * N->snap_stride_bf;
+  VkDeviceSize ob16 = (VkDeviceSize)act * N->snap_stride_b16;
+  VkBufferCopy r32  = { o32,  0, N->tot32 };
+  VkBufferCopy r16  = { o16,  0, N->tot16 };
+  VkBufferCopy rbf  = { obf,  0, N->snap_stride_bf };
+  VkBufferCopy rb16 = { ob16, 0, N->snap_stride_b16 };
+  vkCmdCopyBuffer(c, N->snap_w32.b,  N->w32.b,  1, &r32);
+  vkCmdCopyBuffer(c, N->snap_e32.b,  N->e32.b,  1, &r32);
+  vkCmdCopyBuffer(c, N->snap_w16.b,  N->w16.b,  1, &r16);
+  vkCmdCopyBuffer(c, N->snap_w16e.b, N->w16e.b, 1, &r16);
+  vkCmdCopyBuffer(c, N->snap_bw.b,   N->bw.b,   1, &rbf);
+  vkCmdCopyBuffer(c, N->snap_be.b,   N->be.b,   1, &rbf);
+  vkCmdCopyBuffer(c, N->snap_b16.b,  N->b16.b,  1, &rb16);
+  vkCmdCopyBuffer(c, N->snap_b16e.b, N->b16e.b, 1, &rb16);
+  /* Clear Adam moments & grads cleanly so previous act's momentum never perturbs the new act */
+  vkCmdFillBuffer(c, N->m32.b, 0, VK_WHOLE_SIZE, 0);
+  vkCmdFillBuffer(c, N->v32.b, 0, VK_WHOLE_SIZE, 0);
+  vkCmdFillBuffer(c, N->g32.b, 0, VK_WHOLE_SIZE, 0);
+  vkCmdFillBuffer(c, N->bm.b,  0, VK_WHOLE_SIZE, 0);
+  vkCmdFillBuffer(c, N->bv.b,  0, VK_WHOLE_SIZE, 0);
+  vkCmdFillBuffer(c, N->bg.b,  0, VK_WHOLE_SIZE, 0);
+  vk_barrier_all(c);
+  N->step = 16; /* smooth steady-state EMA right from frame 0 of the new act! */
+  N->active_snap_act = act;
+}
+// === [/OWNER: fluid-magma-specialist] ===

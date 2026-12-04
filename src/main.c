@@ -19,7 +19,13 @@
 #include "shader_rt.h"
 #include "mesh_gen.h"
 #include "nrc.h"
+// === [OWNER: fluid-magma-specialist] ===
+#include "fluid_sim.h"
+// === [/OWNER: fluid-magma-specialist] ===
 #include "devtools.h"
+/* === [OWNER: atlas-reef-specialist] === */
+#include "tex_synth.h"
+/* === [/OWNER: atlas-reef-specialist] === */
 
 /* ---- Core Vulkan state ---- */
 static VkInstance g_inst;
@@ -41,6 +47,9 @@ static VkImage g_sci[8];
 static VkFormat g_sc_fmt = VK_FORMAT_B8G8R8A8_UNORM;
 static VkQueryPool g_qpool;
 static VkSampler g_smp_rep, g_smp_clamp;
+// === [OWNER: fluid-magma-specialist] ===
+static VkSampler g_smp_plume; /* CLAMP_TO_EDGE in X/Z, REPEAT in Y for 1-tap seamless vertical Navier-Stokes advection */
+// === [/OWNER: fluid-magma-specialist] ===
 
 /* ---- Images & buffers ---- */
 typedef struct {
@@ -59,6 +68,9 @@ static VkBuf g_staging;
 
 /* Static baked assets */
 static VkImg g_noise3d, g_plume3d, g_caustic, g_worldmap, g_fontsdf, g_mat_alb, g_mat_nrm;
+// === [OWNER: fluid-magma-specialist] ===
+static VkImg g_fluid3d;
+// === [/OWNER: fluid-magma-specialist] ===
 static VkBuf g_geo_vert, g_geo_idx, g_mesh_range, g_dyn_inst, g_boids, g_caust_accum, g_sync_buf;
 static VkBuf g_static_inst_buf;
 static VkAcc g_blas[MESH_COUNT], g_tlas_static, g_tlas_dyn;
@@ -66,7 +78,9 @@ static VkAcc g_blas[MESH_COUNT], g_tlas_static, g_tlas_dyn;
 #define N_DYN_MAX 16384u
 #define CAUST_SZ  512u
 #define MAT_SZ    2048u
-#define MAT_LAYERS 8u
+/* === [OWNER: atlas-reef-specialist] === */
+#define MAT_LAYERS 10u /* 0-7 + Layer 8 (Wet Cenote Travertine) + Layer 9 (Grey-Scott RD Brain Coral) */
+/* === [/OWNER: atlas-reef-specialist] === */
 #define MAT_MIPS  11u
 #define N_ACTS    7
 
@@ -99,6 +113,9 @@ static const char *SH_FILES[SH_COUNT] = {
 static VkDescriptorSetLayout g_dsl;
 static VkPipelineLayout g_pl;
 static VkDescriptorSet g_ds[2];
+// === [OWNER: fluid-magma-specialist] ===
+static VkDescriptorSet g_ds_magma[2]; /* identical to g_ds except binding 1 = real 3D Navier-Stokes g_fluid3d (Act 3 ONLY!) */
+// === [/OWNER: fluid-magma-specialist] ===
 static VkPipeline g_pipes[9];
 
 /* Sync buffer layout:
@@ -274,6 +291,25 @@ static void gen_mips(VkCommandBuffer c, VkImg *I) {
   }
 }
 
+/* === [OWNER: atlas-reef-specialist] === */
+/* Upload a CPU-synthesized 2048x2048 PBR layer (16 MB alb + 16 MB nrm = 32 MB <= 64 MB staging) into VRAM */
+static void upload_mat_layer_2k(int layer, const uint8_t *alb, const uint8_t *nrm) {
+  VkDeviceSize bytes = (VkDeviceSize)MAT_SZ * (VkDeviceSize)MAT_SZ * 4u;
+  memcpy((uint8_t *)g_staging.map,         alb, (size_t)bytes);
+  memcpy((uint8_t *)g_staging.map + bytes, nrm, (size_t)bytes);
+  VkCommandBuffer c = vk_oneshot_begin();
+  img_bar(c, g_mat_alb.i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 1);
+  img_bar(c, g_mat_nrm.i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 1);
+  VkBufferImageCopy ca = { 0,     0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, (uint32_t)layer, 1 }, { 0, 0, 0 }, { MAT_SZ, MAT_SZ, 1 } };
+  VkBufferImageCopy cn = { bytes, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, (uint32_t)layer, 1 }, { 0, 0, 0 }, { MAT_SZ, MAT_SZ, 1 } };
+  vkCmdCopyBufferToImage(c, g_staging.b, g_mat_alb.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ca);
+  vkCmdCopyBufferToImage(c, g_staging.b, g_mat_nrm.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cn);
+  img_bar(c, g_mat_alb.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, 0, 1);
+  img_bar(c, g_mat_nrm.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, 0, 1);
+  vk_oneshot_end(c);
+}
+/* === [/OWNER: atlas-reef-specialist] === */
+
 /* === [OWNER: kelp-specialist + narwhal-specialist] === */
 static uint32_t g_kelp_rest_off = 0;
 static uint32_t g_kelp_anim_v_total = 0;
@@ -283,7 +319,13 @@ static const int g_kelp_anim_meshes[6] = {
 static int is_anim_blas(int mesh_id) {
   return mesh_id == MESH_KELP0 || mesh_id == MESH_KELP1 || mesh_id == MESH_KELP2 ||
          mesh_id == MESH_KELP3 || mesh_id == MESH_REEF_SEAFAN || mesh_id == MESH_REEF_SEAFAN1 ||
-         mesh_id == MESH_DYN_NARWHAL || mesh_id == MESH_DYN_NARWHAL1 || mesh_id == MESH_DYN_NARWHAL2;
+         mesh_id == MESH_DYN_NARWHAL || mesh_id == MESH_DYN_NARWHAL1 || mesh_id == MESH_DYN_NARWHAL2 ||
+         /* === [OWNER: fauna-physics-specialist] === */
+         mesh_id == MESH_SEA_FAN || mesh_id == MESH_SEA_FAN1 ||
+         mesh_id == MESH_GLASS_SPONGE || mesh_id == MESH_GLASS_SPONGE1 ||
+         mesh_id == MESH_DYN_BIRD || mesh_id == MESH_DYN_BIRD1 ||
+         mesh_id == MESH_DYN_BIRD2 || mesh_id == MESH_DYN_BIRD3;
+         /* === [/OWNER: fauna-physics-specialist] === */
 }
 /* === [/OWNER: kelp-specialist + narwhal-specialist] === */
 
@@ -554,7 +596,10 @@ static void draw_loading(float frac) {
 
 /* ---- Render target allocation & descriptor update ---- */
 static void update_descriptors(void) {
+  // === [OWNER: fluid-magma-specialist] ===
+  for (int m = 0; m < 2; m++)
   for (int k = 0; k < 2; k++) {
+    VkDescriptorSet dst_ds = (m == 0) ? g_ds[k] : g_ds_magma[k];
     VkWriteDescriptorSetAccelerationStructureKHR asi[2] = {
       { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, 0, 1, &g_tlas_static.h },
       { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, 0, 1, &g_tlas_dyn.h }
@@ -567,7 +612,8 @@ static void update_descriptors(void) {
     memset(bf, 0, sizeof bf);
 
     const VkImageView views[36] = {
-      [0]  = g_noise3d.v,     [1]  = g_plume3d.v,     [2]  = g_caustic.v,     [3]  = g_worldmap.v,
+      [0]  = g_noise3d.v,     [1]  = (m == 1 && g_fluid3d.v) ? g_fluid3d.v : g_plume3d.v,
+      [2]  = g_caustic.v,     [3]  = g_worldmap.v,
       [4]  = g_fontsdf.v,     [13] = g_noise3d.v,     [14] = g_plume3d.v,     [15] = g_caustic.v,
       [16] = g_worldmap.v,    [17] = g_scene_img.v,   [18] = g_aux_img.v,     [19] = g_scene_img.v,
       [20] = g_hist[1 - k].v, [21] = g_hist[k].v,     [22] = g_hist[k].v,     [23] = g_bloom_img.v,
@@ -586,12 +632,13 @@ static void update_descriptors(void) {
     };
     for (uint32_t i = 0; i < 36; i++) {
       w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-      w[i].dstSet = g_ds[k];
+      w[i].dstSet = dst_ds;
       w[i].dstBinding = i;
       w[i].descriptorCount = 1;
       uint8_t kd = kind[i];
-      if (kd <= 3) {
-        im[i].sampler = (kd == 1) ? g_smp_rep : ((kd == 2) ? g_smp_clamp : 0);
+      if (m == 1 && i == 1 && g_fluid3d.v) kd = 7; /* CLAMP-XZ + REPEAT-Y linear sampler for 1-tap 3D Navier-Stokes plume! */
+      if (kd <= 3 || kd == 7) {
+        im[i].sampler = (kd == 1) ? g_smp_rep : ((kd == 2) ? g_smp_clamp : ((kd == 7) ? g_smp_plume : 0));
         im[i].imageView = views[i];
         im[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         w[i].descriptorType = (kd == 3) ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -608,6 +655,7 @@ static void update_descriptors(void) {
     }
     vkUpdateDescriptorSets(g_dev, 36, w, 0, 0);
   }
+  // === [/OWNER: fluid-magma-specialist] ===
 }
 
 static void resize_targets(float scale) {
@@ -657,8 +705,12 @@ static float halton(uint32_t i, uint32_t b) {
 }
 
 static void dispatch_pipe(VkCommandBuffer c, int pid, const PushC *pc, uint32_t gx, uint32_t gy, uint32_t gz) {
+  // === [OWNER: fluid-magma-specialist] ===
+  VkDescriptorSet ds = (pid == SH_SCENE && (((pc->flags >> 8) & 0xFFu) == 3u) && g_fluid3d.v)
+                     ? g_ds_magma[g_hcur] : g_ds[g_hcur];
   vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, g_pipes[pid]);
-  vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, g_pl, 0, 1, &g_ds[g_hcur], 0, 0);
+  vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, g_pl, 0, 1, &ds, 0, 0);
+  // === [/OWNER: fluid-magma-specialist] ===
   vkCmdPushConstants(c, g_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushC), pc);
   vkCmdDispatch(c, gx, gy, gz);
   vk_barrier_compute(c);
@@ -676,9 +728,12 @@ static void record_frame(VkCommandBuffer c, float t, int export_mode, int spp_id
   /* === [/OWNER: magma-cryo-designer] === */
   else if (act == 5)        n_dyn = 6000u;  /* 3 narwhals + 1140 micro-bubbles + 4857 diamond-dust crystals */
   /* === [OWNER: aurora-optics-designer] === */
-  else if (act == 6)        n_dyn = 1814u;  /* 14 wheeling Arctic seabirds + 1,800 wind-blown air snow crystals! */
+  else if (act == 6)        n_dyn = 1814u;  /* 16 articulated Arctic seabirds + 1,798 wind-blown air snow crystals! */
   /* === [END OWNER: aurora-optics-designer] === */
-  else                      n_dyn = 1024u;  /* Act 2 (3 vampire squids + krill) / Act 4 (submerged crystal bubbles & rim mist) */
+  /* === [OWNER: atlas-reef-specialist] === */
+  else if (act == 4)        n_dyn = 1280u;  /* Act 4: 512 sub-brine bubbles + 448 cenote bubbles + 160 copepods + 160 waterfall fizz */
+  /* === [/OWNER: atlas-reef-specialist] === */
+  else                      n_dyn = 1024u;  /* Act 2 (3 vampire squids + krill) */
 
   uint32_t hidx = export_mode ? (uint32_t)(spp_idx + 1) : ((g_frame_idx & 63u) + 1u);
   PushC pc; memset(&pc, 0, sizeof pc);
@@ -710,8 +765,17 @@ static void record_frame(VkCommandBuffer c, float t, int export_mode, int spp_id
   vkCmdResetQueryPool(c, g_qpool, 0, 2);
   vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_qpool, 0);
 
-  /* 1. Live GPU photon-splatted refractive water caustics (Acts 0, 1, 5, 6 — 0.2 ms!) */
-  if (act == 0 || act == 1 || act == 5 || act == 6) {
+  // === [OWNER: fluid-magma-specialist] ===
+  /* Instant (~0.005 ms) GPU-side per-act NRC weight restore on act cuts & --shot jumps -> 100% converged GI on frame 0! */
+  if (g_nrc.enabled && g_nrc.snap_ready[act] && act != g_nrc.active_snap_act) {
+    nrc_record_restore_act(c, act);
+  }
+  // === [/OWNER: fluid-magma-specialist] ===
+
+  /* === [OWNER: atlas-reef-specialist] === */
+  /* 1. Live GPU photon-splatted refractive water caustics (Acts 0, 1, Act 4 above brine t<138.2s, Acts 5, 6 — 0.2 ms!) */
+  if (act == 0 || act == 1 || (act == 4 && t < 138.2f) || act == 5 || act == 6) {
+  /* === [/OWNER: atlas-reef-specialist] === */
     vkCmdFillBuffer(c, g_caust_accum.b, 0, (VkDeviceSize)CAUST_SZ * CAUST_SZ * 16u, 0);
     vk_barrier_compute(c);
     pc.p2 = 0.0f; /* pass 0: photon splat (512x512 refractive wave grid -> RGB spectral photons) */
@@ -734,6 +798,21 @@ static void record_frame(VkCommandBuffer c, float t, int export_mode, int spp_id
   }
   /* === [/OWNER: narwhal-specialist] === */
 
+  /* === [OWNER: fauna-physics-specialist] === */
+  /* 2a-bird. Act 6 Articulated Catmull-Clark Arctic Seabird 48-Frame Physics Playback + 4-BLAS Refit (< 0.04 ms!) */
+  if (act == 6) {
+    uint32_t n_bird_v = g_geo.ranges[MESH_DYN_BIRD].v_cnt * 4u;
+    PushC pc_bird = pc;
+    pc_bird.p2 = 4.0f; /* exclusive 48-frame seabird cubic keyframe pass inside SH_SIM_BOIDS */
+    dispatch_pipe(c, SH_SIM_BOIDS, &pc_bird, (n_bird_v + 63u) / 64u, 1, 1);
+    record_refit_blas(c, MESH_DYN_BIRD);
+    record_refit_blas(c, MESH_DYN_BIRD1);
+    record_refit_blas(c, MESH_DYN_BIRD2);
+    record_refit_blas(c, MESH_DYN_BIRD3);
+    vk_barrier_compute(c);
+  }
+  /* === [/OWNER: fauna-physics-specialist] === */
+
   /* 2. Dynamic GPU organism/particle simulation + TLAS instance generation + rebuild */
   /* === [OWNER: kelp-specialist + narwhal-specialist] === */
   pc.p2 = 0.0f; /* explicit reset after SH_BAKE_CAUSTIC (which leaves pc.p2 == 1.0f!) */
@@ -753,6 +832,21 @@ static void record_frame(VkCommandBuffer c, float t, int export_mode, int spp_id
     record_refit_tlas_static(c);
   }
   /* === [/OWNER: kelp-specialist] === */
+
+  /* === [OWNER: fauna-physics-specialist] === */
+  /* 2c. Act 2 Living XPBD Swaying Abyssal Sea-Fans & Glass Sponges Playback + BLAS/TLAS Refit (< 0.08 ms!) */
+  if (act == 2 && g_act2_phys_v_total > 0u) {
+    PushC pc_a2 = pc;
+    pc_a2.p2 = 3.0f; /* exclusive 48-frame Act 2 abyssal flora cubic keyframe pass inside SH_SIM_BOIDS */
+    dispatch_pipe(c, SH_SIM_BOIDS, &pc_a2, (g_act2_phys_v_total + 63u) / 64u, 1, 1);
+    record_refit_blas(c, MESH_SEA_FAN);
+    record_refit_blas(c, MESH_SEA_FAN1);
+    record_refit_blas(c, MESH_GLASS_SPONGE);
+    record_refit_blas(c, MESH_GLASS_SPONGE1);
+    vk_barrier_compute(c);
+    record_refit_tlas_static(c);
+  }
+  /* === [/OWNER: fauna-physics-specialist] === */
 
   /* 3. Main Hardware RT + Volumetric + Spectral Underwater + NRC Scene Pass */
   dispatch_pipe(c, SH_SCENE, &pc, (g_fw + 7u) / 8u, (g_fh + 7u) / 8u, 1);
@@ -799,6 +893,91 @@ static void render_offline_frame(float t, int reset_hist, int do_nrc) {
   g_prev_act = act_at(t);
   g_frame_idx++;
 }
+
+// === [OWNER: fluid-magma-specialist + atlas-reef-specialist + fauna-physics-specialist] ===
+/* Lightweight preload-only NRC training step (runs scene + online Tensor Core train, skips TAA/DOF/Bloom/Post -> ~2x faster!) */
+static void record_nrc_warm_step(VkCommandBuffer c, float t, uint32_t warm_frame) {
+  int act = act_at(t);
+  uint32_t n_dyn = 1024u;
+  if (act == 0 || act == 1) n_dyn = 10006u;
+  else if (act == 3)        n_dyn = 4096u;
+  else if (act == 4)        n_dyn = 1280u;
+  else if (act == 5)        n_dyn = 6000u;
+  else if (act == 6)        n_dyn = 1814u;
+
+  PushC pc; memset(&pc, 0, sizeof pc);
+  pc.time      = t;
+  pc.prev_time = t;
+  pc.w         = g_fw;
+  pc.h         = g_fh;
+  pc.out_w     = (uint32_t)g_W;
+  pc.out_h     = (uint32_t)g_H;
+  pc.frame     = warm_frame;
+  pc.flags     = 4u | ((uint32_t)act << 8);
+  pc.jx        = halton((warm_frame & 63u) + 1u, 2) - 0.5f;
+  pc.jy        = halton((warm_frame & 63u) + 1u, 3) - 0.5f;
+  pc.scale     = g_cur_scale;
+  pc.exposure  = 1.0f;
+  for (int l = 0; l < 5; l++) pc.nrc_off[l] = g_nrc.off16[l];
+  pc.p1        = 1.0f;
+  pc.sync_len  = NSYNC;
+  pc.n_dyn     = n_dyn;
+
+  if (act == 0 || act == 1 || (act == 4 && t < 138.2f) || act == 5 || act == 6) {
+    vkCmdFillBuffer(c, g_caust_accum.b, 0, (VkDeviceSize)CAUST_SZ * CAUST_SZ * 16u, 0);
+    vk_barrier_compute(c);
+    pc.p2 = 0.0f; dispatch_pipe(c, SH_BAKE_CAUSTIC, &pc, CAUST_SZ / 8u, CAUST_SZ / 8u, 1);
+    pc.p2 = 1.0f; dispatch_pipe(c, SH_BAKE_CAUSTIC, &pc, CAUST_SZ / 8u, CAUST_SZ / 8u, 1);
+  }
+  if (act == 5) {
+    uint32_t n_skin = g_geo.ranges[MESH_DYN_NARWHAL].v_cnt * 3u;
+    PushC pc_nar = pc;
+    pc_nar.p2 = 2.0f;
+    dispatch_pipe(c, SH_SIM_BOIDS, &pc_nar, (n_skin + 63u) / 64u, 1, 1);
+    record_refit_blas(c, MESH_DYN_NARWHAL);
+    record_refit_blas(c, MESH_DYN_NARWHAL1);
+    record_refit_blas(c, MESH_DYN_NARWHAL2);
+    vk_barrier_compute(c);
+  }
+  if (act == 6) {
+    uint32_t n_bird_v = g_geo.ranges[MESH_DYN_BIRD].v_cnt * 4u;
+    PushC pc_bird = pc;
+    pc_bird.p2 = 4.0f;
+    dispatch_pipe(c, SH_SIM_BOIDS, &pc_bird, (n_bird_v + 63u) / 64u, 1, 1);
+    record_refit_blas(c, MESH_DYN_BIRD);
+    record_refit_blas(c, MESH_DYN_BIRD1);
+    record_refit_blas(c, MESH_DYN_BIRD2);
+    record_refit_blas(c, MESH_DYN_BIRD3);
+    vk_barrier_compute(c);
+  }
+  pc.p2 = 0.0f;
+  dispatch_pipe(c, SH_SIM_BOIDS, &pc, (n_dyn + 63u) / 64u, 1, 1);
+  record_rebuild_tlas_dyn(c, n_dyn);
+  if ((act == 0 || act == 1) && g_kelp_anim_v_total > 0u) {
+    PushC pc_kelp = pc;
+    pc_kelp.p2 = 1.0f;
+    pc_kelp.n_dyn = g_kelp_anim_v_total;
+    dispatch_pipe(c, SH_SIM_BOIDS, &pc_kelp, (g_kelp_anim_v_total + 63u) / 64u, 1, 1);
+    for (int k = 0; k < 6; k++) record_refit_blas(c, g_kelp_anim_meshes[k]);
+    vk_barrier_compute(c);
+    record_refit_tlas_static(c);
+  }
+  if (act == 2 && g_act2_phys_v_total > 0u) {
+    PushC pc_a2 = pc;
+    pc_a2.p2 = 3.0f;
+    dispatch_pipe(c, SH_SIM_BOIDS, &pc_a2, (g_act2_phys_v_total + 63u) / 64u, 1, 1);
+    record_refit_blas(c, MESH_SEA_FAN);
+    record_refit_blas(c, MESH_SEA_FAN1);
+    record_refit_blas(c, MESH_GLASS_SPONGE);
+    record_refit_blas(c, MESH_GLASS_SPONGE1);
+    vk_barrier_compute(c);
+    record_refit_tlas_static(c);
+  }
+  dispatch_pipe(c, SH_SCENE, &pc, (g_fw + 7u) / 8u, (g_fh + 7u) / 8u, 1);
+  uint32_t nslots = ((g_fw + 15u) / 16u) * ((g_fh + 15u) / 16u);
+  nrc_record_step(c, nslots);
+}
+// === [/OWNER: fluid-magma-specialist + atlas-reef-specialist + fauna-physics-specialist] ===
 
 /* ---- Background soundtrack rendering thread ---- */
 static void *music_preload_thread(void *arg) {
@@ -909,14 +1088,22 @@ static void vulkan_init(void) {
   sri.addressModeU = sri.addressModeV = sri.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   sri.anisotropyEnable = 0; sri.maxAnisotropy = 1.0f;
   VCK(vkCreateSampler(g_dev, &sri, 0, &g_smp_clamp));
+  // === [OWNER: fluid-magma-specialist] ===
+  sri.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  sri.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+  sri.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  VCK(vkCreateSampler(g_dev, &sri, 0, &g_smp_plume));
+  // === [/OWNER: fluid-magma-specialist] ===
 
+  // === [OWNER: fluid-magma-specialist] ===
   VkDescriptorPoolSize dps[4] = {
-    { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 96 },
-    { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 96 },
-    { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 96 },
-    { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 8 }
+    { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 128 },
+    { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 128 },
+    { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128 },
+    { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 16 }
   };
   VkDescriptorPoolCreateInfo dpci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 16, 4, dps };
+  // === [/OWNER: fluid-magma-specialist] ===
   VCK(vkCreateDescriptorPool(g_dev, &dpci, 0, &g_dpool));
 
   g_staging = vk_mkbuf(STAGING_SZ, 1);
@@ -972,6 +1159,9 @@ static void vulkan_init(void) {
   VkDescriptorSetLayout dls[2] = { g_dsl, g_dsl };
   VkDescriptorSetAllocateInfo dai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, g_dpool, 2, dls };
   VCK(vkAllocateDescriptorSets(g_dev, &dai, g_ds));
+  // === [OWNER: fluid-magma-specialist] ===
+  VCK(vkAllocateDescriptorSets(g_dev, &dai, g_ds_magma));
+  // === [/OWNER: fluid-magma-specialist] ===
 
   /* Remember cooperative vector capability for NRC init */
   g_nrc.enabled = have_cv;
@@ -1024,7 +1214,22 @@ static void preload_all(void) {
   draw_loading(0.40f);
 
   /* 4. Generate all procedural 3D meshes & build BLASes + static & dynamic TLASes */
+  /* === [OWNER: fauna-physics-specialist] === */
+  double t_geo0 = now_sec();
+  /* === [/OWNER: fauna-physics-specialist] === */
   generate_all_geometry();
+  /* === [OWNER: fauna-physics-specialist] === */
+#ifdef HALOCLINE_DEV
+  fprintf(stderr, "[RAM-PRECOMPUTE #3 Subdiv] coarse_q=%u -> fine_tris=%u | peak_RAM=%.2f KB\n",
+          g_subdiv_total_coarse_q, g_subdiv_total_fine_tri, (double)g_subdiv_peak_ram_bytes / 1024.0);
+  fprintf(stderr, "[RAM-PRECOMPUTE #4 PhysKF] 48-frame loops | peak_RAM=%.2f MB | VRAM=%.2f MB | geo+bake=%.2fs\n",
+          (double)g_phys_peak_ram_bytes / (1024.0 * 1024.0),
+          (double)g_phys_vram_bytes / (1024.0 * 1024.0), now_sec() - t_geo0);
+  dev_audit_act5_narwhal_clearance();
+#else
+  (void)t_geo0;
+#endif
+  /* === [/OWNER: fauna-physics-specialist] === */
   /* === [OWNER: kelp-specialist] === */
   /* Append read-only rest-pose vertices for Acts 0-1 animated kelp & sea-fans inside g_geo_vert
    * (strictly after g_narwhal_rest_voff rest block appended inside generate_all_geometry -> disjoint offsets!) */
@@ -1077,10 +1282,13 @@ static void preload_all(void) {
   free(g_geo.verts); free(g_geo.idx); free(g_geo.insts);
   draw_loading(0.60f);
 
-  /* 5. Allocate 256^3 3D volumes, 2048^2x8 mipmapped PBR material atlas, caustic map, world map, sync buffer, NRC & render targets */
+  /* 5. Allocate 256^3 3D volumes, 2048^2x10 mipmapped PBR material atlas, 3D Navier-Stokes plume, caustic map, world map, sync buffer, NRC & render targets */
   VkImageUsageFlags u_rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
   g_noise3d  = vk_mkimg(256, 256, 256, VK_FORMAT_R16G16B16A16_SFLOAT, 1, u_rw);
   g_plume3d  = vk_mkimg(256, 256, 256, VK_FORMAT_R16G16B16A16_SFLOAT, 1, u_rw);
+  // === [OWNER: fluid-magma-specialist] ===
+  g_fluid3d  = vk_mkimg(FLUID_NX, FLUID_NY, FLUID_NZ, VK_FORMAT_R16G16B16A16_SFLOAT, 1, u_rw);
+  // === [/OWNER: fluid-magma-specialist] ===
   g_caustic  = vk_mkimg(CAUST_SZ, CAUST_SZ, 1, VK_FORMAT_R16G16B16A16_SFLOAT, 1, u_rw);
   g_worldmap = vk_mkimg(1024, 1024, 1, VK_FORMAT_R16G16B16A16_SFLOAT, 1, u_rw);
   g_mat_alb  = vk_mkimg_arr(MAT_SZ, MAT_SZ, MAT_LAYERS, VK_FORMAT_R8G8B8A8_UNORM, MAT_MIPS, u_rw);
@@ -1122,36 +1330,126 @@ static void preload_all(void) {
     }
     /* === [/OWNER: narwhal-specialist] === */
     memcpy((float *)g_sync_buf.map + SYNC_HDR_FLOATS + 32u, g_vent_mouths, sizeof g_vent_mouths);
+    /* === [OWNER: fauna-physics-specialist] === */
+    /* Dedicated syncRaw[SYNC_HDR_FLOATS + 128u..+159u] slice: 48-frame physics offsets, mesh IDs & bird BLAS addrs */
+    {
+      uint32_t *su = (uint32_t *)g_sync_buf.map + SYNC_HDR_FLOATS;
+      su[128] = g_phys_seafan0_kf_voff;
+      su[129] = g_phys_seafan1_kf_voff;
+      su[130] = g_phys_sponge_kf_voff;
+      su[131] = g_phys_bird_kf_voff;
+      su[132] = ((uint32_t)MESH_SEA_FAN1 & 0xFFFFu) | (((uint32_t)MESH_GLASS_SPONGE1 & 0xFFFFu) << 16u);
+      su[133] = ((uint32_t)MESH_DYN_BIRD1 & 0xFFFFu) | (((uint32_t)MESH_DYN_BIRD2 & 0xFFFFu) << 16u);
+      su[134] = ((uint32_t)MESH_DYN_BIRD3 & 0xFFFFu);
+      su[135] = g_act2_phys_v_total;
+      addrs[68] = g_blas[MESH_DYN_BIRD1].addr; /* syncRaw[SYNC_HDR_FLOATS + 136u/+137u] */
+      addrs[69] = g_blas[MESH_DYN_BIRD2].addr; /* syncRaw[SYNC_HDR_FLOATS + 138u/+139u] */
+      addrs[70] = g_blas[MESH_DYN_BIRD3].addr; /* syncRaw[SYNC_HDR_FLOATS + 140u/+141u] */
+    }
+    /* === [/OWNER: fauna-physics-specialist] === */
   }
 
   nrc_init(g_dev, g_dpool, use_nrc);
   resize_targets(1.0f);
 
-  /* 6. GPU Bake 256^3 Perlin-Worley noise, 256^3 plume volume, and 8x 2048^2 mipmapped PBR material layers! */
+  /* 6. GPU Bake 256^3 Perlin-Worley noise, 256^3 plume volume, and GPU PBR material layers 2..7 */
   {
     PushC pc; memset(&pc, 0, sizeof pc);
     VkCommandBuffer c = vk_oneshot_begin();
     dispatch_pipe(c, SH_BAKE_NOISE, &pc, 256 / 4, 256 / 4, 256 / 4);
     dispatch_pipe(c, SH_BAKE_WORLD, &pc, 256 / 4, 256 / 4, 256 / 4);
-    pc.p2 = 0.0f; dispatch_pipe(c, SH_BAKE_MATS, &pc, MAT_SZ / 8, MAT_SZ / 8, MAT_LAYERS);
-    pc.p2 = 1.0f; dispatch_pipe(c, SH_BAKE_MATS, &pc, MAT_SZ / 8, MAT_SZ / 8, MAT_LAYERS);
-    pc.p2 = 2.0f; dispatch_pipe(c, SH_BAKE_MATS, &pc, MAT_SZ / 8, MAT_SZ / 8, MAT_LAYERS);
-    gen_mips(c, &g_mat_alb);
-    gen_mips(c, &g_mat_nrm);
+    /* === [OWNER: atlas-reef-specialist] === */
+    pc.p2 = 0.0f; dispatch_pipe(c, SH_BAKE_MATS, &pc, MAT_SZ / 8, MAT_SZ / 8, 8);
+    pc.p2 = 1.0f; dispatch_pipe(c, SH_BAKE_MATS, &pc, MAT_SZ / 8, MAT_SZ / 8, 8);
+    pc.p2 = 2.0f; dispatch_pipe(c, SH_BAKE_MATS, &pc, MAT_SZ / 8, MAT_SZ / 8, 8);
+    /* === [/OWNER: atlas-reef-specialist] === */
     vk_oneshot_end(c);
   }
-  draw_loading(0.80f);
+  draw_loading(0.74f);
 
   /* 7. Join soundtrack thread & upload 12-channel 100 Hz audio sync table to GPU */
   pthread_join(mus_thr, 0);
   memcpy(g_sync_buf.map, audio_sync, sizeof audio_sync);
-  draw_loading(0.90f);
 
-  /* 8. Warm up Tensor Core NRC across all acts (~32 quick frames) so bounce GI is sharp from frame 0 */
-  if (g_nrc.enabled) {
-    static const float warm_t[8] = { 10.0f, 38.0f, 70.0f, 96.0f, 108.0f, 128.0f, 152.0f, 162.0f };
-    for (int k = 0; k < 24; k++) render_offline_frame(warm_t[k & 7], 1, 1);
+  /* === [OWNER: atlas-reef-specialist] === */
+  /* 7b. RAM-Precompute #1: 16-Thread OpenMP Grey-Scott RD & 2048^2 PBR Synthesizer (Layers 0, 1, 8, 9) + Full Mip Chain */
+  {
+    TexSynthStats ts = tex_synth_generate(upload_mat_layer_2k);
+    VkCommandBuffer c = vk_oneshot_begin();
+    gen_mips(c, &g_mat_alb);
+    gen_mips(c, &g_mat_nrm);
+    vk_oneshot_end(c);
+#ifdef HALOCLINE_DEV
+    fprintf(stderr, "RAM-Precompute #1 (tex_synth): %dx 2048^2 PBR layers in %.2fs (Grey-Scott RD %.2fs, upload %.2fs) | RAM %.1f MB | VRAM +%.1f MB\n",
+            ts.n_layers, ts.synth_sec, ts.rd_sec, ts.upload_sec, ts.ram_mb, ts.vram_delta_mb);
+#else
+    (void)ts;
+#endif
   }
+  /* === [/OWNER: atlas-reef-specialist] === */
+  draw_loading(0.82f);
+
+  // === [OWNER: fluid-magma-specialist] ===
+  /* 7c. RAM-Precompute #2: Real 3D Vorticity-Confinement Navier-Stokes Plume Volume -> GPU g_fluid3d (10.1 MiB RGBA16F!) */
+  {
+    uint16_t *fluid_fp16 = fluid_sim_bake_plume(now_sec);
+    size_t fbytes = FLUID_N * 4u * sizeof(uint16_t);
+    memcpy(g_staging.map, fluid_fp16, fbytes);
+    free(fluid_fp16);
+    VkCommandBuffer c = vk_oneshot_begin();
+    img_bar(c, g_fluid3d.i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 1);
+    VkBufferImageCopy cp = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { FLUID_NX, FLUID_NY, FLUID_NZ } };
+    vkCmdCopyBufferToImage(c, g_staging.b, g_fluid3d.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    img_bar(c, g_fluid3d.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, 0, 1);
+    vk_oneshot_end(c);
+  }
+  draw_loading(0.88f);
+
+  /* 8. RAM-Precompute #5: Pre-Warm Per-Act Tensor Core NRC Weight Snapshots (runs LAST after all PBR/Fluid/Phys assets!) */
+  if (g_nrc.enabled) {
+    double tw0 = now_sec();
+    static const float act_warm_t[N_ACTS][4] = {
+      {   1.5f,   8.5f,  16.5f,  24.5f }, /* Act 0: I PHOTIC */
+      {  31.0f,  38.0f,  46.0f,  54.0f }, /* Act 1: II PELAGIA */
+      {  61.0f,  69.0f,  77.0f,  84.0f }, /* Act 2: III TWILIGHT */
+      {  91.0f,  99.0f, 108.0f, 116.0f }, /* Act 3: IV MAGMA */
+      { 121.0f, 127.0f, 134.0f, 140.0f }, /* Act 4: V HALOCLINE */
+      { 143.5f, 150.0f, 157.0f, 164.0f }, /* Act 5: VI CRYOSPHERE */
+      { 169.0f, 169.5f, 170.0f, 173.0f }  /* Act 6: VII EMERGENCE */
+    };
+    for (int a = 0; a < N_ACTS; a++) {
+      nrc_reset_to_init();
+      int nsteps = (a == 6) ? 16 : 28;
+      /* Batch 4 warm-up steps per command buffer submit to eliminate CPU-GPU sync bubbles */
+      for (int s = 0; s < nsteps; s += 4) {
+        VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+        VCK(vkBeginCommandBuffer(g_cmd, &bi));
+        int batch = (s + 4 <= nsteps) ? 4 : (nsteps - s);
+        for (int b = 0; b < batch; b++) {
+          int k = s + b;
+          /* Final 4 steps emphasize the act opening zone so frame 0 right after every cut is razor-converged! */
+          int ti = (k >= nsteps - 4) ? (k & 1) : (k & 3);
+          record_nrc_warm_step(g_cmd, act_warm_t[a][ti], (uint32_t)(k * 17u + a * 31u));
+        }
+        VCK(vkEndCommandBuffer(g_cmd));
+        VCK(vkResetFences(g_dev, 1, &g_fence));
+        VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, 1, &g_cmd };
+        VCK(vkQueueSubmit(g_queue, 1, &si, g_fence));
+        VCK(vkWaitForFences(g_dev, 1, &g_fence, 1, ~0ull));
+      }
+      nrc_save_act_snapshot(a);
+    }
+    g_nrc.warm_sec = now_sec() - tw0;
+    g_nrc.active_snap_act = -1;
+    g_prev_act = -1;
+    g_prev_time = -10.0f;
+#ifdef HALOCLINE_DEV
+    fprintf(stderr, "NRC Pre-Warm: 7 per-act snapshots (28/16 steps) in %.2f s | Snapshot VRAM %.2f MiB\n",
+            g_nrc.warm_sec, g_nrc.snap_vram_mb);
+#endif
+  }
+  // === [/OWNER: fluid-magma-specialist] ===
+  draw_loading(0.95f);
 
   /* 9. Probe per-act GPU time at 1.0x and spend headroom on supersampling (target ~12.5 ms/frame @ 1080p!) */
   int do_probe = !g_headless;

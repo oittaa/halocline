@@ -37,6 +37,9 @@
 #define MAT_SEABIRD         22
 #define MESH_ID_DYN_BIRD    51u
 // === [END OWNER: aurora-optics-designer] ===
+// === [OWNER: atlas-reef-specialist] ===
+#define MAT_CENOTE_ROOT     23
+// === [/OWNER: atlas-reef-specialist] ===
 
 #define WZ_REEF  0.0
 #define WZ_ABYSS 1000.0
