@@ -27,8 +27,7 @@
 
 #ifdef HALOCLINE_DEV
 #define VK_DPROC_DEV_FUNCS \
-  X(vkCmdCopyImageToBuffer) \
-  X(vkCmdClearColorImage)
+  X(vkCmdCopyImageToBuffer)
 #else
 #define VK_DPROC_DEV_FUNCS
 #endif
@@ -82,6 +81,7 @@
   X(vkCmdCopyBuffer) \
   X(vkCmdFillBuffer) \
   X(vkCmdCopyBufferToImage) \
+  X(vkCmdClearColorImage) \
   VK_DPROC_DEV_FUNCS \
   X(vkCreateQueryPool) \
   X(vkCmdResetQueryPool) \

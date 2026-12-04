@@ -107,66 +107,8 @@ void evalMat(int layer, vec2 uv, out vec3 alb, out float ao, out float rough, ou
   alb = vec3(0.5);
   ao = 1.0; rough = 0.6; aux = 0.0; h = 0.5;
 
-  if (layer == 0) {
-    /* LAYER 0: Photorealistic Rippled Coral Sand, Cross-Ripples, Aragonite Micro-Glints & Shell Shards */
-    float warp = tFbm(uv, 4, 4, 10u) * 0.15;
-    float ph = (uv.y * 10.0 + uv.x * 2.0 + warp * 8.0) * TAU;
-    /* Asymmetric wave-formed sand ripples (steeper lee face) + subtle secondary cross-current ripple */
-    float rip = 0.5 + 0.43 * sin(ph + 0.42 * sin(ph));
-    float crossRip = 0.5 + 0.5 * sin((uv.y * 22.0 - uv.x * 6.0 + warp * 12.0) * TAU);
-    float grain = tVal(uv, 256, 11u) * 0.52 + tVal(uv, 512, 12u) * 0.48;
-    float micro = tVal(uv, 1024, 13u);
-    vec3 shells = tVoronoi(uv, 72, 14u);
-    float shellChip = smoothstep(0.17, 0.04, shells.x) * step(0.84, shells.z);
-    vec3 peb = tVoronoi(uv, 24, 15u);
-    float rubble = smoothstep(0.22, 0.08, peb.x) * step(0.90, peb.z) * (1.0 - rip * 0.65);
-    h = sat(rip * 0.66 + crossRip * 0.09 + grain * 0.13 + micro * 0.04 + shellChip * 0.07 + rubble * 0.11);
-    vec3 crestCol  = vec3(0.95, 0.88, 0.70);
-    vec3 troughCol = vec3(0.62, 0.54, 0.39);
-    alb = mix(troughCol, crestCol, sat(rip * 0.86 + grain * 0.24));
-    alb = mix(alb, vec3(0.76, 0.68, 0.58), rubble * 0.65);
-    alb = mix(alb, vec3(0.99, 0.96, 0.91), shellChip * 0.82);
-    alb *= 0.88 + 0.24 * micro;
-    ao = 0.64 + 0.36 * rip - rubble * 0.12;
-    float quartzSpark = smoothstep(0.85, 0.99, micro);
-    rough = mix(0.78, 0.32, sat(shellChip * 0.8 + quartzSpark * 0.55));
-    aux = sat(shellChip + quartzSpark * 0.6);
-
-  } else if (layer == 1) {
-    /* LAYER 1: Stratified Eroded Porous Volcanic Reef Limestone, Dissolution Pits & Crustose Coralline Algae
-     * (ZERO uniform Voronoi mud-crack grid! Clean layered geology for Acts 0, 1 & 4!) */
-    vec2 wuv = uv + vec2(tFbm(uv, 4, 4, 20u) - 0.5, tFbm(uv + 0.37, 4, 4, 21u) - 0.5) * 0.075;
-    /* Horizontal sedimentary/volcanic bedding strata (integer multiplier preserves seamless tiling!) */
-    float strata = tRidge(vec2(wuv.x, wuv.y * 3.0), 4, 5, 22u);
-    float ledges = 0.5 + 0.5 * sin((wuv.y * 8.0 + tFbm(wuv, 4, 3, 29u) * 1.45) * TAU);
-    float macro  = tFbm(wuv, 6, 5, 23u);
-    /* Organic porous karst dissolution pockmarks (two fine scales, no dark polygonal borders!) */
-    vec3 pit1 = tVoronoi(uv, 56, 24u);
-    vec3 pit2 = tVoronoi(uv, 136, 25u);
-    float pores = (0.68 + 0.32 * smoothstep(0.08, 0.34, pit1.x)) * (0.82 + 0.18 * smoothstep(0.06, 0.28, pit2.x));
-    /* Sparse localized hairline rock fractures (masked by patch fBM -> natural weathered rock, zero net!) */
-    float fPatch = smoothstep(0.56, 0.80, tFbm(uv, 3, 3, 26u));
-    float fissure = (1.0 - smoothstep(0.004, 0.024, abs(tFbm(wuv, 6, 4, 27u) - 0.5))) * fPatch;
-    float fine = tFbm(uv, 128, 3, 28u);
-    /* Subtle encrusted calcified barnacle/calcite micro-bumps */
-    float barnacle = smoothstep(0.15, 0.04, pit2.x) * step(0.87, pit2.z) * smoothstep(0.42, 0.68, macro);
-    h = sat((strata * 0.38 + ledges * 0.18 + macro * 0.28 + fine * 0.16) * pores * (1.0 - 0.52 * fissure) + barnacle * 0.09);
-
-    float algae = smoothstep(0.46, 0.72, tFbm(wuv, 5, 5, 211u));
-    float turf  = smoothstep(0.55, 0.80, tFbm(uv + 0.5, 8, 4, 212u)) * (1.0 - fissure);
-    vec3 darkStone = vec3(0.11, 0.11, 0.12);
-    vec3 warmStone = vec3(0.38, 0.34, 0.28);
-    vec3 stone = mix(darkStone, warmStone, sat(strata * 0.45 + macro * 0.40 + fine * 0.25));
-    /* Crustose pink-violet coralline algae plates + warm ochre limestone pockets */
-    stone = mix(stone, vec3(0.56, 0.20, 0.33), algae * 0.66);
-    stone = mix(stone, vec3(0.18, 0.30, 0.13), turf * 0.48);
-    stone = mix(stone, vec3(0.74, 0.70, 0.62), barnacle * 0.58);
-    alb = stone * (0.62 + 0.38 * pores) * (1.0 - 0.55 * fissure);
-    ao  = sat((0.40 + 0.60 * pores) * (0.58 + 0.42 * ledges) * (1.0 - 0.65 * fissure));
-    rough = mix(0.82, 0.36, sat(algae * 0.55 + barnacle * 0.35 + (1.0 - pores) * 0.25));
-    aux = sat(algae * 0.85 + barnacle * 0.45);
-
-  } else if (layer == 2) {
+  /* Layers 0, 1, 8, 9 are synthesized on CPU by src/tex_synth.h (RAM-Precompute #1). */
+  if (layer == 2) {
     /* LAYER 2: Microscopic 8-Septum Star Corallite Polyp Calices + Deep Meandroid Brain Coral Channels */
     vec4 v  = tVoronoiAng(uv, 44, 30u);
     vec3 v2 = tVoronoi(uv, 144, 34u);
@@ -329,6 +271,7 @@ void main() {
   // === [/OWNER: atlas-reef-specialist] ===
   vec2 uv = (vec2(id.xy) + 0.5) / float(MAT_SZ);
   int layer = id.z;
+  if (layer < 2) return;
 
   if (pc.p2 < 0.5) {
     /* PASS 0: Bake height (R), aux (G), rough (B) temporarily into imgMatAlb (race-free source for Pass 1!) */
