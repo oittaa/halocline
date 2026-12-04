@@ -863,10 +863,10 @@ static void generate_all_geometry(void) {
     for (int p = 0; p < 2; p++) {
       geo_col(p ? 0.9f : 0.08f, p ? 0.9f : 0.12f, p ? 0.92f : 0.15f, MAT_MANTA);
       for (int iz = 0; iz <= 28; iz++) {
-        float vz = iz / 28.0f, cp = sinf(vz * MG_PI);
+        float vz = iz / 28.0f, cp = iz < 28 ? sinf(vz * MG_PI) : 0, ped = 0.35f * sqrtf(cp) * vz;
         for (int ix = 0; ix <= 36; ix++) {
           float vx = ix / 18.0f - 1.0f, ax = fabsf(vx), sa = sinf(ax * MG_PI), lz = 1.3f - 1.8f * ax + 0.4f * sa, tz = -1.4f + 0.9f * ax * ax;
-          float e = expf(-ax * ax * 7.5f), e2 = e * e, th = ((p ? 0.25f : 0.35f) * e + 0.05f * (1.0f - ax)) * (cp + 0.25f * vz * vz * e2 * e2);
+          float e = expf(-ax * ax * 7.5f), e2 = e * e, th = ((p ? 0.25f : 0.35f) * e + 0.05f * (1.0f - ax)) * (cp + ped * e2 * e2);
           geo_v(vx * 3.0f, 0.25f * sa - 0.15f * ax * ax + (p ? -th : th), lz + (tz - lz) * vz, vx * 0.5f + 0.5f, vz);
         }
       }
@@ -875,8 +875,8 @@ static void generate_all_geometry(void) {
     geo_col(0.1f, 0.15f, 0.2f, MAT_MANTA);
     for (int s = -1; s <= 1; s += 2) add_hex_prism(bv, s * 0.45f, 0, 0.7f, -s * 0.15f, 0, 1, 0.7f, 0.08f, 0.08f, 0.5f, 0.25f);
     float tpts[30], trads[10];
-    for (int i = 0; i < 10; i++) { float u = i / 9.0f; tpts[3 * i] = 0; tpts[3 * i + 1] = -0.05f * u; tpts[3 * i + 2] = -1.2f - 2.2f * u; trads[i] = 0.1f * (1.0f - u) * (1.0f - 0.5f * u) + 0.01f; }
-    add_tube_ex(bv, tpts, trads, 10, 6, 0, 0);
+    for (int i = 0; i < 10; i++) { float u = i / 9.0f; tpts[3 * i] = 0; tpts[3 * i + 1] = -0.05f * u; tpts[3 * i + 2] = -0.9f - 2.5f * u; trads[i] = 0.05f * (1.0f - u) * (1.0f - 0.5f * u) + 0.01f; }
+    add_tube_ex(bv, tpts, trads, 10, 12, 0, 0);
     geo_end_mesh(MESH_DYN_MANTA, 1);
 
     bv = geo_begin_mesh(MESH_DYN_VSQUID); add_mesh_blobs(bv, MESH_DYN_VSQUID);
