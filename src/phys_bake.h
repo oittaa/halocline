@@ -48,22 +48,22 @@ static float dev_pt_tri_d2(float px, float py, float pz,
 
 static void dev_narwhal_pos(uint32_t k, float t, float *ox, float *oy, float *oz) {
   float tu = (t - 142.5f) / 26.25f, u = mg_clamp(tu, 0.0f, 1.0f);
-  float cz = 4.0f + 48.0f * (0.22f * tu + 0.78f * mg_smooth(0.0f, 0.93f, u)), dt0 = t - 146.0f;
-  float nz = k == 0u ? (cz + 15.2f + 0.70f * sinf(dt0 * 0.34f))
-           : (k == 1u ? (cz + 21.6f + 0.75f * cosf(dt0 * 0.30f + 1.1f))
-                      : (cz +  9.8f + 0.65f * sinf(dt0 * 0.36f + 2.3f)));
+  float cz = 4.0f + 48.0f * (0.70f * tu + 0.30f * mg_smooth(0.0f, 1.0f, u)), dt0 = t - 146.0f;
+  float nz = k == 0u ? (cz + 15.2f + 0.35f * sinf(dt0 * 0.22f))
+           : (k == 1u ? (cz + 21.6f + 0.40f * cosf(dt0 * 0.20f + 1.1f))
+                      : (cz +  9.8f + 0.35f * sinf(dt0 * 0.25f + 2.3f)));
   float d0 = (nz - 16.0f) / 5.8f, d1 = (nz - 31.0f) / 6.0f, d2 = (nz - 45.0f) / 6.2f;
   float dip = expf(-d0 * d0) + expf(-d1 * d1) + expf(-d2 * d2), ow = mg_smooth(50.5f, 59.5f, nz);
   float cx = 4.5f * sinf(nz * 0.048f) - 1.5f * cosf(nz * 0.09f), nx, ny;
   if (k == 0u) {
-    nx = cx + (2.60f + 0.90f * ow) * sinf(dt0 * 0.42f + 0.15f) + mg_smooth(0.76f, 1.0f, u) * (-5.6f) * ow;
-    ny = -8.15f + 0.56f * sinf(dt0 * 0.46f + 0.4f) - 0.72f * dip + ow * 2.10f;
+    nx = cx + (2.00f + 0.70f * ow) * sinf(dt0 * 0.22f + 0.15f) + mg_smooth(0.65f, 1.0f, u) * (-3.5f) * ow;
+    ny = -8.15f + 0.50f * sinf(dt0 * 0.30f + 0.4f) - 0.72f * dip + ow * 2.10f;
   } else if (k == 1u) {
-    nx = cx + (2.50f + 0.95f * ow) * sinf(dt0 * 0.38f + 2.40f) + mg_smooth(0.76f, 1.0f, u) * (6.0f) * ow;
-    ny = -6.85f + 0.42f * cosf(dt0 * 0.42f + 1.7f) - 1.38f * dip + ow * 2.25f;
+    nx = cx + (2.00f + 0.75f * ow) * sinf(dt0 * 0.20f + 2.40f) + mg_smooth(0.65f, 1.0f, u) * (3.5f) * ow;
+    ny = -6.85f + 0.40f * cosf(dt0 * 0.30f + 1.7f) - 1.38f * dip + ow * 2.25f;
   } else {
-    nx = cx + (2.40f + 0.85f * ow) * sinf(dt0 * 0.44f - 1.10f) + mg_smooth(0.76f, 1.0f, u) * (2.8f) * ow;
-    ny = -9.95f + 0.50f * sinf(dt0 * 0.48f + 2.8f) - 0.32f * dip + ow * 2.65f;
+    nx = cx + (2.00f + 0.65f * ow) * sinf(dt0 * 0.25f - 1.10f) + mg_smooth(0.65f, 1.0f, u) * (2.0f) * ow;
+    ny = -9.95f + 0.45f * sinf(dt0 * 0.30f + 2.8f) - 0.32f * dip + ow * 2.65f;
   }
   *ox = nx; *oy = mg_clamp(ny, -12.4f, -4.5f); *oz = WZ_ICE + nz;
 }
@@ -125,9 +125,9 @@ static void dev_audit_act5_narwhal_clearance(void) {
     float t = 142.5f + (float)step * 0.05f;
     for (uint32_t k = 0; k < 3u; k++) {
       float p0x,p0y,p0z, px,py,pz, p2x,p2y,p2z;
-      dev_narwhal_pos(k, t - 0.14f, &p0x, &p0y, &p0z);
-      dev_narwhal_pos(k, t,         &px,  &py,  &pz);
-      dev_narwhal_pos(k, t + 0.14f, &p2x, &p2y, &p2z);
+      dev_narwhal_pos(k, t - 0.5f, &p0x, &p0y, &p0z);
+      dev_narwhal_pos(k, t,        &px,  &py,  &pz);
+      dev_narwhal_pos(k, t + 0.5f, &p2x, &p2y, &p2z);
       float fx = p2x - p0x, fy = p2y - p0y, fz = p2z - p0z + 1e-4f, fl = sqrtf(fx * fx + fy * fy + fz * fz);
       fx /= fl; fy /= fl; fz /= fl;
       float rx = fz, rz = -fx, rl = sqrtf(rx * rx + rz * rz) + 1e-6f; rx /= rl; rz /= rl;

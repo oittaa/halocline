@@ -100,9 +100,9 @@ vec3 shadeHit(HitInfo h, vec3 rd) {
   vec4 tA = vec4(.5,.5,.5,1); vec2 tX = vec2(.5,0); float mAO = 1., met = 0.; int m = clamp(h.mat, 0, 23); bool isLv = m == 11 && h.col.r > .7;
   const vec4 MC[12] = vec4[12](vec4(0,.3,1,.2), vec4(2,1.35,9,.4), vec4(-.3,.4,-.2,1.2), vec4(-.1,0,-.3,0),
     vec4(4,.35,2,1.1), vec4(5,.2,6,.1), vec4(8,.2,7,.2), vec4(-.08,0,-.3,.2),
-    vec4(-.5,.8,-.1,.8), vec4(-.5,.8,-.03,0), vec4(-.05,.8,-.3,.8), vec4(-.5,.9,8,.6));
+    vec4(-.5,.8,-.1,.8), vec4(9,.4,-.03,0), vec4(-.05,.8,-.3,.8), vec4(-.5,.9,8,.6));
   vec4 qm = MC[m >> 1]; vec2 mc = (m & 1) == 0 ? qm.xy : qm.zw;
-  float rgh = mc.x < 0. ? -mc.x : .4, sss = mc.x < 0. ? mc.y : (m == 2 || m == 3 || m == 9 ? .9 : 0.), hs = u01(pcgHash(h.seed * 19u + 7u)), fr = pow(1. - sat(dot(N, V)), 3.), gl = pm(reflect(-gSD, N), V, 90.);
+  float rgh = mc.x < 0. ? -mc.x : .4, sss = mc.x < 0. ? mc.y : (m == 2 || m == 3 || m == 9 || m == 18 ? .9 : 0.), hs = u01(pcgHash(h.seed * 19u + 7u)), fr = pow(1. - sat(dot(N, V)), 3.), gl = pm(reflect(-gSD, N), V, 90.);
   if (mc.x >= 0. && !isLv) { sampleTriplanarPBR(h.pos, N, mc.x, m == 1 && h.col.b > .8 ? .85 : mc.y, max(h.t, .2), tA, tX, N); alb = tA.rgb; mAO = tA.a; rgh = tX.x; }
 
   if (m <= 3 || m == 8) {
@@ -148,7 +148,7 @@ vec3 shadeHit(HitInfo h, vec3 rd) {
     N = normalize(N + orthoT(N) * (sin(u * 80. + nv.r * 5.) * .04 + bev * sign(h.uv.x - .5) * .15));
     alb = h.col * (.1 + .2 * mlk) + .4 * mlk; rgh = .03 + .2 * mlk; sss = .3 + .5 * mlk; sssC = h.col;
     em = thinFilm(.3 + fr + u) * bev + h.col * cs * (.18 + .2 * mlk) + h.col * h.col * (.3 + .5 * u + .4 * fr) * (.85 + .25 * syncVal(4u, gT));
-  } else if (m >= 16) { alb = m == 16 ? (h.uv.y < .7 ? vec3(.6,.5,.4) : vec3(.9,.1,.04)) : m == 17 ? (hs < .5 ? vec3(.9,.7,.2) : vec3(.1,.7,.6)) : h.col; met = m == 17 ? .8 : 0.; sssC = alb; em = alb * .2 * fr; }
+  } else if (m >= 16) { alb = m == 16 ? (h.uv.y < .7 ? vec3(.6,.5,.4) : vec3(.9,.1,.04)) : m == 17 ? (hs < .5 ? vec3(.9,.7,.2) : vec3(.1,.7,.6)) : h.col * (.6 + .6 * hs) * (.35 + 1.1 * tA.rgb) * (.45 + .55 * mAO) * (1. - .6 * sstep(.95, 1., h.uv.y)); met = m == 17 ? .8 : 0.; sssC = alb; em = alb * .2 * fr; }
 
   if (dot(N, V) < .05) N = h.norm; gPA = alb; gPR = rgh; gPN = N;
   vec3 oN = h.pos + N * .06; float sh = 1., ao = mAO;

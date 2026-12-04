@@ -438,7 +438,7 @@ MG_NOINL void add_fluted_spire(uint32_t bv, int kind, float ox, float oz, float 
     if (dn) rad = (!iy || iy == NY) ? 0.02f : R0 * (1.0f - t + expf(-t * 5.0f)) * (1.0f + 0.12f * sinf(t * 24.0f + sk));
     else if (kind == 2) { float sp = sinf(t * MG_PI); lx += 0.45f * sinf(t * 4.5f) * sp; rad = 0.4f + 0.3f * sp + 2.5f * expf(-t * 7.0f) + expf((t - 1.0f) * 7.0f); }
     else if (kind == 3) { float p = sk * 1.5f + 0.35f, ln = 0.1f + (sk ? 0.7f : 0.4f) * t * t; lx = cosf(p) * ln; lz = sinf(p) * ln; rad = (0.1f + 0.25f * sqrtf(t) + 0.1f * t * t) * (iy == NY ? 0.5f : 1.0f); lat = 0.45f * cosf(t * 24.0f) * t; }
-    else if (kind == 4) { rad = R0 * (0.7f + 0.4f * sinf(t * 3.0f)); if (iy == NY) { rad *= 0.4f; y -= H * 0.35f; } }
+    else if (kind == 4) { rad = R0 * (0.7f + 0.4f * sinf(t * 3.0f) + 0.1f * sinf(t * 22.0f + sk)); if (iy == NY) { rad *= 0.4f; y -= H * 0.35f; } }
     else {
       lx += 0.45f * sinf(t * 2.5f + sk) * t; lz += 0.35f * cosf(t * 2.0f + sk) * t; rad = R0 * (1.0f - (kind == 6 ? 0.25f : 0.6f) * t);
       if (iy == NR && out_mouth) { out_mouth[0] = lx; out_mouth[1] = y0 + H; out_mouth[2] = lz; out_mouth[3] = rad * 0.65f; }
