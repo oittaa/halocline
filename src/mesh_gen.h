@@ -554,29 +554,29 @@ static void col_unified(float y, float ny, float ao, int id, float *r, float *g,
 /* ---- BUILDER 4: Hero Narwhal & Ultra-Compact Watertight Catmull-Clark Arctic Tern ---- */
 MG_NOINL void add_narwhal_mesh(uint32_t bv) {
   uint32_t st = g_geo.nv - bv; geo_col(0, 0, 0, MAT_NARWHAL);
-  for (int i = 0; i <= 48; i++) {
-    float s = 0.5f * (1.0f - cosf(i / 48.0f * MG_PI)), sp = sinf(sqrtf(s) * MG_PI);
+  for (int i = 0; i <= 80; i++) {
+    float s = 0.5f * (1.0f - cosf(i / 80.0f * MG_PI)), sp = sinf(sqrtf(s) * MG_PI);
     float rx = 0.55f * sp * (1.0f - 0.6f * mg_smooth(0.55f, 0.95f, s)) + 0.005f, ry = 0.55f * sp * (1.0f + 0.3f * mg_smooth(0.6f, 0.9f, s)) + 0.005f, ay = 0.05f * sinf(s * MG_PI) - 0.1f * s * s;
-    for (int j = 0; j < 28; j++) { float a = j * (MG_TAU / 28.0f), sa = sinf(a); geo_v(cosf(a) * rx, ay + sa * ry, 2.2f - s * 4.75f, s, 0.5f + 0.5f * sa); }
+    for (int j = 0; j < 48; j++) { float a = j * (MG_TAU / 48.0f), sa = sinf(a); geo_v(cosf(a) * rx, ay + sa * ry, 2.2f - s * 4.75f, s, 0.5f + 0.5f * sa); }
   }
-  geo_grid(st, 28, 48, 1, 1);
+  geo_grid(st, 48, 80, 1, 1);
   static const int8_t fp[2][8] = { {7,16,21,-12,8,2,-4,4}, {0,15,-45,-8,9,5,-2,7} };
   for (int fl = 0; fl < 2; fl++) for (int sd = -1; sd <= 1; sd += 2) {
     const int8_t *F = fp[fl]; uint32_t fst = g_geo.nv - bv;
-    for (int iu = 0; iu <= 12; iu++) {
-      float fu = 0.5f * (1.0f - cosf(iu / 12.0f * MG_PI)), tr = sqrtf(fmaxf(1.0f - fu * fu * 0.95f, 1e-6f));
+    for (int iu = 0; iu <= 20; iu++) {
+      float fu = 0.5f * (1.0f - cosf(iu / 20.0f * MG_PI)), tr = sqrtf(fmaxf(1.0f - fu * fu * 0.95f, 1e-6f));
       float x = sd * (F[0] + F[1] * fu) * 0.05f, zl = (F[2] + F[3] * fu) * 0.05f;
       float ch = fmaxf((F[4] + F[5] * sinf(fu * 3.0f)) * 0.05f * tr, 0.01f), th = 0.05f * (1.0f - 0.65f * fu) * tr;
-      for (int ia = 0; ia < 12; ia++) { float a = ia * (MG_TAU / 12.0f), fc = 0.5f * (1.0f - cosf(a)), sa = sinf(a); geo_v(x, F[6] * 0.05f + sa * th * sqrtf(fc + 0.005f) * (1.0f - 0.75f * fc) * 1.5f, zl - fc * ch, fu, F[7] * 0.5f + 0.5f * sa); }
+      for (int ia = 0; ia < 20; ia++) { float a = ia * (MG_TAU / 20.0f), fc = 0.5f * (1.0f - cosf(a)), sa = sinf(a); geo_v(x, F[6] * 0.05f + sa * th * sqrtf(fc + 0.005f) * (1.0f - 0.75f * fc) * 1.5f, zl - fc * ch, fu, F[7] * 0.5f + 0.5f * sa); }
     }
-    geo_grid(fst, 12, 12, 1, sd > 0);
+    geo_grid(fst, 20, 20, 1, sd > 0);
   }
   uint32_t tst = g_geo.nv - bv;
-  for (int it = 0; it <= 36; it++) {
-    float ft = it / 36.0f, rad = 0.05f * (1.0f - 0.9f * ft) + 0.005f;
-    for (int ia = 0; ia < 12; ia++) { float a = ia * (MG_TAU / 12.0f), r = rad * (0.9f + 0.1f * sinf(a * 4.0f + ft * 48.0f)); geo_v(-0.05f + cosf(a) * r, -0.05f + sinf(a) * r, 2.0f + ft * 2.8f, ft, -2.0f); }
+  for (int it = 0; it <= 64; it++) {
+    float ft = it / 64.0f, rad = 0.05f * (1.0f - 0.9f * ft) + 0.005f;
+    for (int ia = 0; ia < 20; ia++) { float a = ia * (MG_TAU / 20.0f), r = rad * (0.9f + 0.1f * sinf(a * 4.0f + ft * 48.0f)); geo_v(-0.05f + cosf(a) * r, -0.05f + sinf(a) * r, 2.0f + ft * 2.8f, ft, -2.0f); }
   }
-  geo_grid(tst, 12, 36, 1, 0);
+  geo_grid(tst, 20, 64, 1, 0);
   add_eyes(bv, 0.4f, -0.1f, 1.8f, 0.03f, -3.0f);
 }
 
@@ -882,21 +882,21 @@ static void generate_all_geometry(void) {
     bv = geo_begin_mesh(MESH_DYN_MANTA);
     for (int p = 0; p < 2; p++) {
       geo_col(p ? 0.9f : 0.08f, p ? 0.9f : 0.12f, p ? 0.92f : 0.15f, MAT_MANTA);
-      for (int iz = 0; iz <= 28; iz++) {
-        float vz = iz / 28.0f, cp = iz < 28 ? sinf(vz * MG_PI) : 0, ped = 0.35f * sqrtf(cp) * vz;
-        for (int ix = 0; ix <= 36; ix++) {
-          float vx = ix / 18.0f - 1.0f, ax = fabsf(vx), sa = sinf(ax * MG_PI), lz = 1.3f - 1.8f * ax + 0.4f * sa, tz = -1.4f + 0.9f * ax * ax;
+      for (int iz = 0; iz <= 48; iz++) {
+        float vz = iz / 48.0f, cp = iz < 48 ? sinf(vz * MG_PI) : 0, ped = 0.35f * sqrtf(cp) * vz;
+        for (int ix = 0; ix <= 64; ix++) {
+          float vx = ix / 32.0f - 1.0f, ax = fabsf(vx), sa = sinf(ax * MG_PI), lz = 1.3f - 1.8f * ax + 0.4f * sa, tz = -1.4f + 0.9f * ax * ax;
           float e = expf(-ax * ax * 7.5f), e2 = e * e, th = ((p ? 0.25f : 0.35f) * e + 0.05f * (1.0f - ax)) * (cp + ped * e2 * e2);
           geo_v(vx * 3.0f, 0.25f * sa - 0.15f * ax * ax + (p ? -th : th), lz + (tz - lz) * vz, vx * 0.5f + 0.5f, vz);
         }
       }
     }
-    geo_grid(0, 36, 28, 0, 0); geo_grid(37u * 29u, 36, 28, 0, 1);
+    geo_grid(0, 64, 48, 0, 0); geo_grid(65u * 49u, 64, 48, 0, 1);
     geo_col(0.1f, 0.15f, 0.2f, MAT_MANTA);
     for (int s = -1; s <= 1; s += 2) add_hex_prism(bv, s * 0.45f, 0, 0.7f, -s * 0.15f, 0, 1, 0.7f, 0.08f, 0.08f, 0.5f, 0.25f);
-    float tpts[30], trads[10];
-    for (int i = 0; i < 10; i++) { float u = i / 9.0f; tpts[3 * i] = 0; tpts[3 * i + 1] = -0.05f * u; tpts[3 * i + 2] = -0.9f - 2.5f * u; trads[i] = 0.05f * (1.0f - u) * (1.0f - 0.5f * u) + 0.01f; }
-    add_tube_ex(bv, tpts, trads, 10, 12, 0, 0);
+    float tpts[60], trads[20];
+    for (int i = 0; i < 20; i++) { float u = i / 19.0f; tpts[3 * i] = 0; tpts[3 * i + 1] = -0.05f * u; tpts[3 * i + 2] = -0.9f - 2.5f * u; trads[i] = 0.05f * (1.0f - u) * (1.0f - 0.5f * u) + 0.01f; }
+    add_tube_ex(bv, tpts, trads, 20, 16, 0, 0);
     geo_end_mesh(MESH_DYN_MANTA, 1);
 
     bv = geo_begin_mesh(MESH_DYN_VSQUID); add_mesh_blobs(bv, MESH_DYN_VSQUID);
