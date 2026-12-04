@@ -44,16 +44,20 @@ static VkInstance g_inst;
 static VkPhysicalDevice g_gpu;
 static VkDevice g_dev;
 static VkQueue g_queue;
+#ifdef HALOCLINE_DEV
 static uint32_t g_qfam;
+#else
+#define g_qfam 0u
+#endif
 static VkPhysicalDeviceMemoryProperties g_memp;
 static VkPhysicalDeviceProperties g_gpup;
 static VkCommandPool g_cpool;
 static VkDescriptorPool g_dpool;
-static VkCommandBuffer g_cmds[2]; /* [0]=main frame, [1]=reusable oneshot */
-#define g_cmd    (g_cmds[0])
-#define g_cmd_ot (g_cmds[1])
-static VkFence g_fence, g_fence_ot;
-static VkSemaphore g_sem_acq, g_sem_done[8];
+static VkCommandBuffer g_cmd;
+static VkFence g_fence;
+static VkSemaphore g_sem[9]; /* [0..7]=done, [8]=acq */
+#define g_sem_acq  (g_sem[8])
+#define g_sem_done (g_sem)
 static VkSurfaceKHR g_surf;
 static VkSwapchainKHR g_swc;
 static uint32_t g_nsc;
@@ -70,8 +74,11 @@ static VkSampler g_smp_plume;
 #endif
 
 typedef struct {
-  VkImage i; VkImageView v, v_mip0; VkDeviceMemory m;
-  uint32_t w, h, d, layers, mips; VkFormat fmt;
+  VkImage i; VkImageView v, v_mip0;
+  uint32_t w, h, layers, mips;
+#if defined(HALOCLINE_DEV) || !HALOCLINE_NO_FLUID_SIM
+  VkDeviceMemory m; uint32_t d;
+#endif
 } VkImg;
 
 typedef struct {
@@ -83,44 +90,59 @@ typedef struct {
 static VkBuf g_staging;
 #define STAGING_SZ (64u << 20)
 
-/* Static baked assets (indexed array for table-driven preload allocation!) */
+/* Unified image table: 0..5 static baked + font SDF, 6..12 per-res render targets, [13 fluid3d] */
 enum {
-  IMG_NOISE3D = 0, IMG_PLUME3D, IMG_CAUSTIC, IMG_MAT_ALB, IMG_MAT_NRM,
+  IMG_NOISE3D = 0, IMG_PLUME3D, IMG_CAUSTIC, IMG_MAT_ALB, IMG_MAT_NRM, IMG_FONTSDF,
+  IMG_RT0 = 6,
 #if !HALOCLINE_NO_FLUID_SIM
-  IMG_FLUID3D,
+  IMG_FLUID3D = 13,
 #endif
-  IMG_STATIC_CNT
+  IMG_TOTAL = 14
 };
-static VkImg g_simg[IMG_STATIC_CNT], g_fontsdf;
-#define g_noise3d  (g_simg[IMG_NOISE3D])
-#define g_plume3d  (g_simg[IMG_PLUME3D])
-#define g_caustic  (g_simg[IMG_CAUSTIC])
-#define g_mat_alb  (g_simg[IMG_MAT_ALB])
-#define g_mat_nrm  (g_simg[IMG_MAT_NRM])
-#if !HALOCLINE_NO_FLUID_SIM
-#define g_fluid3d  (g_simg[IMG_FLUID3D])
-#endif
-
-static VkBuf g_geo_vert, g_geo_idx, g_mesh_range, g_dyn_inst, g_boids, g_caust_accum, g_sync_buf;
-static VkBuf g_static_inst_buf;
-static VkAcc g_blas[MESH_COUNT], g_tlas_static, g_tlas_dyn;
-
-#define N_DYN_MAX  16384u
-#define CAUST_SZ   1024u  /* 4x sharper live photon-splatted underwater caustics */
-#define MAT_SZ     4096u  /* 4x sharper 4K PBR texture atlas (~1.79 GB VRAM w/ 13 mips) */
-#define MAT_LAYERS 10u
-#define MAT_MIPS   13u
-#define N_ACTS     7
-
-/* Per-resolution render targets */
-static uint32_t g_fw, g_fh, g_taa_mips;
-static VkImg g_rt[7]; /* 0:scene 1:aux 2:hist0 3:hist1 4:bloom 5:final 6:final16 */
+static VkImg g_img[IMG_TOTAL];
+#define g_noise3d     (g_img[IMG_NOISE3D])
+#define g_plume3d     (g_img[IMG_PLUME3D])
+#define g_caustic     (g_img[IMG_CAUSTIC])
+#define g_mat_alb     (g_img[IMG_MAT_ALB])
+#define g_mat_nrm     (g_img[IMG_MAT_NRM])
+#define g_fontsdf     (g_img[IMG_FONTSDF])
+#define g_rt          (g_img + IMG_RT0)
 #define g_scene_img   (g_rt[0])
 #define g_aux_img     (g_rt[1])
 #define g_hist        (g_rt + 2)
 #define g_bloom_img   (g_rt[4])
 #define g_final_img   (g_rt[5])
 #define g_final16_img (g_rt[6])
+#if !HALOCLINE_NO_FLUID_SIM
+#define g_fluid3d     (g_img[IMG_FLUID3D])
+#endif
+
+enum {
+  BUF_GEO_VERT = 0, BUF_GEO_IDX, BUF_MESH_RANGE,
+  BUF_DYN_INST, BUF_BOIDS, BUF_CAUST_ACCUM, BUF_SYNC,
+  BUF_STATIC_INST, BUF_CNT
+};
+static VkBuf g_buf[BUF_CNT];
+#define g_geo_vert        (g_buf[BUF_GEO_VERT])
+#define g_geo_idx         (g_buf[BUF_GEO_IDX])
+#define g_mesh_range      (g_buf[BUF_MESH_RANGE])
+#define g_dyn_inst        (g_buf[BUF_DYN_INST])
+#define g_boids           (g_buf[BUF_BOIDS])
+#define g_caust_accum     (g_buf[BUF_CAUST_ACCUM])
+#define g_sync_buf        (g_buf[BUF_SYNC])
+#define g_static_inst_buf (g_buf[BUF_STATIC_INST])
+static VkAcc g_blas[MESH_COUNT], g_tlas_static, g_tlas_dyn;
+
+#define N_DYN_MAX  16384u
+#define CAUST_SZ   2048u  /* 4x sharper 2048^2 live photon-splatted underwater caustics */
+#define MAT_SZ     4096u  /* 4x sharper 4K PBR texture atlas (~1.79 GB VRAM w/ 13 mips) */
+#define MAT_LAYERS 10u
+#define MAT_MIPS   13u
+#define N_ACTS     7
+#define IMG_RW_USAGE (VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+
+/* Per-resolution render targets */
+static uint32_t g_fw, g_fh, g_taa_mips;
 static int g_hcur = 0;
 
 enum {
@@ -149,6 +171,11 @@ static VkPipeline g_pipes[9];
 static const uint8_t DESC_KIND[36] = {
   1,1,1,2,2, 5,6, 4,4,4,4,4,4, 3,3,3,3,3,3, 2,2,3,2,3,2,3,3, 4,4,4,4,4, 1,1,3,3
 };
+static const VkDescriptorType K2T[7] = {
+  0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+  VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
+};
 
 #define SYNC_HDR_FLOATS (SYNC_CH * NSYNC)
 #define SYNC_BUF_UINTS  (SYNC_HDR_FLOATS + 160u)
@@ -162,87 +189,93 @@ typedef struct {
   uint32_t sync_len, n_dyn;
   uint32_t pad[10];
 } PushC;
+static PushC g_pc;
 
-static float g_act_scale[N_ACTS], g_cur_scale, g_prev_time;
+static float g_act_scale[N_ACTS], g_cur_scale, g_prev_time, g_gpu_ms;
 static uint32_t g_frame_idx;
 static int g_prev_act;
-static double g_gpu_ms;
 
-static uint32_t g_kelp_rest_off = 0, g_kelp_anim_v_total = 0;
-static const uint8_t ANIM_MESHES[17] = {
+static uint32_t g_kelp_rest_off = 0;
+static const uint8_t ANIM_MESHES[20] = {
   MESH_KELP0, MESH_KELP1, MESH_KELP2, MESH_KELP3, MESH_REEF_SEAFAN, MESH_REEF_SEAFAN1,
+  MESH_DYN_MANTA, MESH_DYN_MANTA1, MESH_DYN_MANTA2,
   MESH_DYN_NARWHAL, MESH_DYN_NARWHAL1, MESH_DYN_NARWHAL2,
   MESH_SEA_FAN, MESH_SEA_FAN1, MESH_GLASS_SPONGE, MESH_GLASS_SPONGE1,
   MESH_DYN_BIRD, MESH_DYN_BIRD1, MESH_DYN_BIRD2, MESH_DYN_BIRD3
 };
+static const uint8_t ANIM_OFF[5] = { 0, 9, 12, 16, 20 };
 
 static int is_anim_blas(int mesh_id) {
-  for (int i = 0; i < 17; i++) if (ANIM_MESHES[i] == mesh_id) return 1;
+  for (int i = 0; i < 20; i++) if (ANIM_MESHES[i] == mesh_id) return 1;
   return 0;
 }
 
 /* ---- Compact Vulkan helpers ---- */
-static uint32_t find_mem(uint32_t bits, VkMemoryPropertyFlags want) {
+static VkDeviceMemory vk_alloc_mem(const VkMemoryRequirements *r, int host, int dev_addr) {
+  VkMemoryPropertyFlags want = host ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+  uint32_t mt = 0;
   for (uint32_t i = 0; i < g_memp.memoryTypeCount; i++)
-    if (((bits >> i) & 1u) && (g_memp.memoryTypes[i].propertyFlags & want) == want) return i;
-  _exit(1);
+    if (((r->memoryTypeBits >> i) & 1u) && (g_memp.memoryTypes[i].propertyFlags & want) == want) { mt = i; break; }
+  static const VkMemoryAllocateFlagsInfo fi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, 0, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0 };
+  VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, dev_addr ? &fi : 0, r->size, mt };
+  VkDeviceMemory m = 0;
+  VCK(vkAllocateMemory(g_dev, &ai, 0, &m));
+  return m;
 }
 
-static void vk_begin_cmd(VkCommandBuffer c) {
+static void vk_begin_cmd(void) {
   static const VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-  VCK(vkBeginCommandBuffer(c, &bi));
+  VCK(vkBeginCommandBuffer(g_cmd, &bi));
 }
 
-static void vk_submit_wait(VkCommandBuffer c, VkFence f) {
-  VCK(vkEndCommandBuffer(c));
-  VCK(vkResetFences(g_dev, 1, &f));
-  VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, 1, &c };
-  VCK(vkQueueSubmit(g_queue, 1, &si, f));
-  VCK(vkWaitForFences(g_dev, 1, &f, 1, ~0ull));
+static void vk_submit_wait(void) {
+  VCK(vkEndCommandBuffer(g_cmd));
+  VCK(vkResetFences(g_dev, 1, &g_fence));
+  VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, 1, &g_cmd };
+  VCK(vkQueueSubmit(g_queue, 1, &si, g_fence));
+  VCK(vkWaitForFences(g_dev, 1, &g_fence, 1, ~0ull));
 }
 
-static VkCommandBuffer vk_oneshot_begin(void) { vk_begin_cmd(g_cmd_ot); return g_cmd_ot; }
-static void vk_oneshot_end(VkCommandBuffer c) { vk_submit_wait(c, g_fence_ot); }
-
-static void vk_barrier_all(VkCommandBuffer c) {
+static void vk_barrier_all(void) {
   static const VkMemoryBarrier2 mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, 0,
     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT };
   static const VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, 0, 0, 1, &mb };
-  vkCmdPipelineBarrier2(c, &di);
+  vkCmdPipelineBarrier2(g_cmd, &di);
 }
 
-static void img_bar(VkCommandBuffer c, VkImage img, VkImageLayout oldL, VkImageLayout newL, uint32_t baseMip, uint32_t mipCnt) {
+static void img_bar(VkImage img, VkImageLayout oldL, VkImageLayout newL, uint32_t baseMip, uint32_t mipCnt) {
   VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, 0,
     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT,
     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT,
     oldL, newL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, img,
     { VK_IMAGE_ASPECT_COLOR_BIT, baseMip, mipCnt, 0, VK_REMAINING_ARRAY_LAYERS } };
   VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, 0, 0, 0, 0, 0, 0, 1, &b };
-  vkCmdPipelineBarrier2(c, &di);
+  vkCmdPipelineBarrier2(g_cmd, &di);
 }
-static void img_bar1(VkCommandBuffer c, VkImage img, VkImageLayout o, VkImageLayout n) { img_bar(c, img, o, n, 0, 1); }
+static void img_bar1(VkImage img, VkImageLayout o, VkImageLayout n) { img_bar(img, o, n, 0, 1); }
 
-static VkBuf vk_mkbuf(VkDeviceSize sz, int host) {
-  VkBuf B = {0};
-  B.sz = sz = (sz + 255u) & ~(VkDeviceSize)255u;
+static void vk_mkbuf(VkBuf *B, VkDeviceSize sz, int host) {
+  sz = (sz + 255u) & ~(VkDeviceSize)255u;
+#ifdef HALOCLINE_DEV
+  B->sz = sz;
+#endif
   VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, 0, 0, sz,
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
     VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
     VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
     VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
     VK_SHARING_MODE_EXCLUSIVE };
-  VCK(vkCreateBuffer(g_dev, &bi, 0, &B.b));
-  VkMemoryRequirements r; vkGetBufferMemoryRequirements(g_dev, B.b, &r);
-  static const VkMemoryAllocateFlagsInfo fi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, 0, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0 };
-  VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &fi, r.size,
-    find_mem(r.memoryTypeBits, host ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) };
-  VCK(vkAllocateMemory(g_dev, &ai, 0, &B.m));
-  VCK(vkBindBufferMemory(g_dev, B.b, B.m, 0));
-  if (host) VCK(vkMapMemory(g_dev, B.m, 0, sz, 0, &B.map));
-  VkBufferDeviceAddressInfo dai = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, 0, B.b };
-  B.addr = vkGetBufferDeviceAddress(g_dev, &dai);
-  return B;
+  VCK(vkCreateBuffer(g_dev, &bi, 0, &B->b));
+  VkMemoryRequirements r; vkGetBufferMemoryRequirements(g_dev, B->b, &r);
+  VkDeviceMemory m = vk_alloc_mem(&r, host, 1);
+#ifdef HALOCLINE_DEV
+  B->m = m;
+#endif
+  VCK(vkBindBufferMemory(g_dev, B->b, m, 0));
+  if (host) VCK(vkMapMemory(g_dev, m, 0, sz, 0, &B->map));
+  VkBufferDeviceAddressInfo dai = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, 0, B->b };
+  B->addr = vkGetBufferDeviceAddress(g_dev, &dai);
 }
 
 static void vk_upload(VkBuf *dst, const void *src, VkDeviceSize sz) {
@@ -250,168 +283,182 @@ static void vk_upload(VkBuf *dst, const void *src, VkDeviceSize sz) {
   for (VkDeviceSize off = 0; sz; ) {
     VkDeviceSize n = sz < STAGING_SZ ? sz : STAGING_SZ;
     memcpy(g_staging.map, p, (size_t)n);
-    VkCommandBuffer c = vk_oneshot_begin();
+    vk_begin_cmd();
     VkBufferCopy r = { 0, off, n };
-    vkCmdCopyBuffer(c, g_staging.b, dst->b, 1, &r);
-    vk_oneshot_end(c);
+    vkCmdCopyBuffer(g_cmd, g_staging.b, dst->b, 1, &r);
+    vk_submit_wait();
     p += n; off += n; sz -= n;
   }
 }
 
-static void vk_zero(VkBuf *dst) {
-  VkCommandBuffer c = vk_oneshot_begin();
-  vkCmdFillBuffer(c, dst->b, 0, VK_WHOLE_SIZE, 0);
-  vk_oneshot_end(c);
-}
-
-static VkImg vk_mkimg_ex(uint32_t w, uint32_t h, uint32_t d, uint32_t layers, VkFormat fmt, uint32_t mips, VkImageUsageFlags usage) {
-  VkImg I = { .w = w, .h = h, .d = d, .layers = layers, .mips = mips, .fmt = fmt };
+static void vk_mkimg_ex(VkImg *I, uint32_t w, uint32_t h, uint32_t d, uint32_t layers, VkFormat fmt, uint32_t mips) {
+  I->w = w; I->h = h; I->layers = layers; I->mips = mips;
+#if defined(HALOCLINE_DEV) || !HALOCLINE_NO_FLUID_SIM
+  I->d = d;
+#endif
   VkImageType it = d > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
   VkImageViewType ivt = d > 1 ? VK_IMAGE_VIEW_TYPE_3D : (layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D);
   VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, 0, 0, it, fmt, { w, h, d }, mips, layers,
-    VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, usage, VK_SHARING_MODE_EXCLUSIVE, 0, 0, VK_IMAGE_LAYOUT_UNDEFINED };
-  VCK(vkCreateImage(g_dev, &ci, 0, &I.i));
-  VkMemoryRequirements r; vkGetImageMemoryRequirements(g_dev, I.i, &r);
-  VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, 0, r.size, find_mem(r.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) };
-  VCK(vkAllocateMemory(g_dev, &ai, 0, &I.m));
-  VCK(vkBindImageMemory(g_dev, I.i, I.m, 0));
-  VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, 0, 0, I.i, ivt, fmt, {0},
+    VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, IMG_RW_USAGE, VK_SHARING_MODE_EXCLUSIVE, 0, 0, VK_IMAGE_LAYOUT_UNDEFINED };
+  VCK(vkCreateImage(g_dev, &ci, 0, &I->i));
+  VkMemoryRequirements r; vkGetImageMemoryRequirements(g_dev, I->i, &r);
+  VkDeviceMemory m = vk_alloc_mem(&r, 0, 0);
+#if defined(HALOCLINE_DEV) || !HALOCLINE_NO_FLUID_SIM
+  I->m = m;
+#endif
+  VCK(vkBindImageMemory(g_dev, I->i, m, 0));
+  VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, 0, 0, I->i, ivt, fmt, {0},
     { VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, layers } };
-  VCK(vkCreateImageView(g_dev, &vi, 0, &I.v));
-  if (layers > 1) { vi.subresourceRange.levelCount = 1; VCK(vkCreateImageView(g_dev, &vi, 0, &I.v_mip0)); }
-  VkCommandBuffer c = vk_oneshot_begin();
-  img_bar(c, I.i, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, mips);
-  vk_oneshot_end(c);
-  return I;
+  VCK(vkCreateImageView(g_dev, &vi, 0, &I->v));
+  if (layers > 1) { vi.subresourceRange.levelCount = 1; VCK(vkCreateImageView(g_dev, &vi, 0, &I->v_mip0)); }
+  vk_begin_cmd();
+  img_bar(I->i, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, mips);
+  vk_submit_wait();
 }
-#define vk_mkimg(w,h,d,fmt,mips,u) vk_mkimg_ex(w,h,d,1,fmt,mips,u)
 
 static void vk_upload_img(VkImg *I, const void *src, size_t bytes) {
   memcpy(g_staging.map, src, bytes);
-  VkCommandBuffer c = vk_oneshot_begin();
-  img_bar1(c, I->i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-  VkBufferImageCopy cp = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { I->w, I->h, I->d } };
-  vkCmdCopyBufferToImage(c, g_staging.b, I->i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
-  img_bar1(c, I->i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
-  vk_oneshot_end(c);
+  vk_begin_cmd();
+  img_bar1(I->i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+#if !HALOCLINE_NO_FLUID_SIM
+  uint32_t d = I->d;
+#else
+  uint32_t d = 1u;
+#endif
+  VkBufferImageCopy cp = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { I->w, I->h, d } };
+  vkCmdCopyBufferToImage(g_cmd, g_staging.b, I->i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+  img_bar1(I->i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+  vk_submit_wait();
 }
 
-static void gen_mips(VkCommandBuffer c, VkImg *I) {
-  uint32_t nl = I->layers ? I->layers : 1u;
+static void vk_blit(VkImage src, uint32_t sm, int32_t sw, int32_t sh,
+                    VkImage dst, uint32_t dm, int32_t dw, int32_t dh,
+                    uint32_t nl, VkImageLayout d_old, VkImageLayout d_new) {
+  img_bar(src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sm, 1);
+  img_bar(dst, d_old, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dm, 1);
+  VkImageBlit bl = {
+    { VK_IMAGE_ASPECT_COLOR_BIT, sm, 0, nl }, { { 0, 0, 0 }, { sw, sh, 1 } },
+    { VK_IMAGE_ASPECT_COLOR_BIT, dm, 0, nl }, { { 0, 0, 0 }, { dw, dh, 1 } }
+  };
+  vkCmdBlitImage(g_cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+  img_bar(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, sm, 1);
+  img_bar(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, d_new, dm, 1);
+}
+
+static void gen_mips(VkImg *I) {
   int32_t mw = (int32_t)I->w, mh = (int32_t)I->h;
   for (uint32_t m = 1; m < I->mips; m++) {
     int32_t nw = mw > 1 ? mw / 2 : 1, nh = mh > 1 ? mh / 2 : 1;
-    img_bar(c, I->i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m - 1, 1);
-    img_bar(c, I->i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, m, 1);
-    VkImageBlit bl = {
-      { VK_IMAGE_ASPECT_COLOR_BIT, m - 1, 0, nl }, { { 0, 0, 0 }, { mw, mh, 1 } },
-      { VK_IMAGE_ASPECT_COLOR_BIT, m,     0, nl }, { { 0, 0, 0 }, { nw, nh, 1 } }
-    };
-    vkCmdBlitImage(c, I->i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, I->i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
-    img_bar(c, I->i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, m - 1, 1);
-    img_bar(c, I->i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, m, 1);
+    vk_blit(I->i, m - 1, mw, mh, I->i, m, nw, nh, I->layers, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
     mw = nw; mh = nh;
   }
 }
 
 #if !HALOCLINE_NO_TEX_SYNTH
-/* Legacy CPU tex_synth.h hook (removed when HALOCLINE_NO_TEX_SYNTH is set in Phase 2).
- * Uploads 2048^2 CPU layers safely into our 4096^2 PBR atlas via mip1 -> mip0 linear blit. */
+/* Legacy CPU tex_synth.h hook (removed when HALOCLINE_NO_TEX_SYNTH is set). */
 static void upload_mat_layer_2k(int layer, const uint8_t *alb, const uint8_t *nrm) {
   VkDeviceSize bytes = (VkDeviceSize)TS_SZ * (VkDeviceSize)TS_SZ * 4u;
   memcpy((uint8_t *)g_staging.map,         alb, (size_t)bytes);
   memcpy((uint8_t *)g_staging.map + bytes, nrm, (size_t)bytes);
-  VkCommandBuffer c = vk_oneshot_begin();
+  vk_begin_cmd();
   VkImage imgs[2] = { g_mat_alb.i, g_mat_nrm.i };
   for (int k = 0; k < 2; k++) {
-    img_bar(c, imgs[k], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, 1);
+    img_bar(imgs[k], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, 1);
     VkBufferImageCopy cp = { k ? bytes : 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 1, (uint32_t)layer, 1 }, { 0, 0, 0 }, { TS_SZ, TS_SZ, 1 } };
-    vkCmdCopyBufferToImage(c, g_staging.b, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
-    img_bar(c, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 1, 1);
-    img_bar1(c, imgs[k], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdCopyBufferToImage(g_cmd, g_staging.b, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    img_bar(imgs[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 1, 1);
+    img_bar1(imgs[k], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageBlit bl = {
       { VK_IMAGE_ASPECT_COLOR_BIT, 1, (uint32_t)layer, 1 }, { { 0, 0, 0 }, { TS_SZ, TS_SZ, 1 } },
       { VK_IMAGE_ASPECT_COLOR_BIT, 0, (uint32_t)layer, 1 }, { { 0, 0, 0 }, { (int32_t)MAT_SZ, (int32_t)MAT_SZ, 1 } }
     };
-    vkCmdBlitImage(c, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
-    img_bar(c, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, 1, 1);
-    img_bar1(c, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+    vkCmdBlitImage(g_cmd, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+    img_bar(imgs[k], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, 1, 1);
+    img_bar1(imgs[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
   }
-  vk_oneshot_end(c);
+  vk_submit_wait();
 }
 #endif
 
-/* ---- Compact Unified Acceleration Structure Helpers ---- */
-static VkAccelerationStructureGeometryKHR as_geom_tri(int mesh_id) {
-  MeshRange *mr = &g_geo.ranges[mesh_id];
+/* ---- Single Unified Acceleration Structure Init / Build / Refit Helper ----
+ * mid >= 0: BLAS triangles for mesh mid; mid < 0: TLAS instances at addr.
+ * mode: 0 = rebuild, 1 = refit update, 2 = create + initial build (oneshot). */
+static void as_exec(VkAcc *A, int mid, VkDeviceAddress addr, VkBuildAccelerationStructureFlagsKHR flags, uint32_t cnt, int mode) {
   VkAccelerationStructureGeometryKHR g = {
     .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
-    .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR, .flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
-    .geometry.triangles = {
+    .geometryType = mid >= 0 ? VK_GEOMETRY_TYPE_TRIANGLES_KHR : VK_GEOMETRY_TYPE_INSTANCES_KHR,
+    .flags = VK_GEOMETRY_OPAQUE_BIT_KHR
+  };
+  if (mid >= 0) {
+    MeshRange *mr = &g_geo.ranges[mid];
+    g.geometry.triangles = (VkAccelerationStructureGeometryTrianglesDataKHR){
       .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
       .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
       .vertexData.deviceAddress = g_geo_vert.addr + (VkDeviceSize)mr->v_off * sizeof(GeoVert),
       .vertexStride = sizeof(GeoVert), .maxVertex = mr->v_cnt ? mr->v_cnt - 1 : 0,
       .indexType = VK_INDEX_TYPE_UINT32,
       .indexData.deviceAddress = g_geo_idx.addr + (VkDeviceSize)mr->i_off * sizeof(uint32_t)
-    }
-  };
-  return g;
-}
-
-static VkAccelerationStructureGeometryKHR as_geom_inst(VkDeviceAddress addr) {
-  VkAccelerationStructureGeometryKHR g = {
-    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
-    .geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR, .flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
-    .geometry.instances = {
+    };
+  } else {
+    g.geometry.instances = (VkAccelerationStructureGeometryInstancesDataKHR){
       .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
       .data.deviceAddress = addr
-    }
-  };
-  return g;
-}
-
-static void as_cmd(VkCommandBuffer c, VkAcc *A, const VkAccelerationStructureGeometryKHR *g,
-                   VkAccelerationStructureTypeKHR type, VkBuildAccelerationStructureFlagsKHR flags,
-                   uint32_t cnt, int update) {
+    };
+  }
+  VkAccelerationStructureTypeKHR type = mid >= 0 ? VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR : VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
   VkAccelerationStructureBuildGeometryInfoKHR bi = {
     .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
     .type = type, .flags = flags,
-    .mode = update ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
-    .srcAccelerationStructure = update ? A->h : 0, .dstAccelerationStructure = A->h,
-    .geometryCount = 1, .pGeometries = g, .scratchData.deviceAddress = A->scratch.addr
+    .mode = (mode == 1) ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+    .geometryCount = 1, .pGeometries = &g
   };
+  if (mode == 2) {
+    VkAccelerationStructureBuildSizesInfoKHR sz = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
+    vkGetAccelerationStructureBuildSizesKHR(g_dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, &cnt, &sz);
+    vk_mkbuf(&A->buf, sz.accelerationStructureSize, 0);
+    vk_mkbuf(&A->scratch, sz.buildScratchSize > sz.updateScratchSize ? sz.buildScratchSize : sz.updateScratchSize, 0);
+    VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR, 0, 0, A->buf.b, 0, sz.accelerationStructureSize, type };
+    VCK(vkCreateAccelerationStructureKHR(g_dev, &ci, 0, &A->h));
+    vk_begin_cmd();
+  }
+  bi.srcAccelerationStructure = (mode == 1) ? A->h : 0;
+  bi.dstAccelerationStructure = A->h;
+  bi.scratchData.deviceAddress = A->scratch.addr;
   VkAccelerationStructureBuildRangeInfoKHR ri = { cnt, 0, 0, 0 };
   const VkAccelerationStructureBuildRangeInfoKHR *pri = &ri;
-  vkCmdBuildAccelerationStructuresKHR(c, 1, &bi, &pri);
-}
-
-static void as_init(VkAcc *A, const VkAccelerationStructureGeometryKHR *g,
-                    VkAccelerationStructureTypeKHR type, VkBuildAccelerationStructureFlagsKHR flags, uint32_t cnt) {
-  VkAccelerationStructureBuildGeometryInfoKHR bi = {
-    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
-    .type = type, .flags = flags, .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
-    .geometryCount = 1, .pGeometries = g
-  };
-  VkAccelerationStructureBuildSizesInfoKHR sz = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
-  vkGetAccelerationStructureBuildSizesKHR(g_dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, &cnt, &sz);
-  A->buf = vk_mkbuf(sz.accelerationStructureSize, 0);
-  A->scratch = vk_mkbuf(sz.buildScratchSize > sz.updateScratchSize ? sz.buildScratchSize : sz.updateScratchSize, 0);
-  VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR, 0, 0, A->buf.b, 0, sz.accelerationStructureSize, type };
-  VCK(vkCreateAccelerationStructureKHR(g_dev, &ci, 0, &A->h));
-  VkCommandBuffer c = vk_oneshot_begin();
-  as_cmd(c, A, g, type, flags, cnt, 0);
-  vk_barrier_all(c);
-  vk_oneshot_end(c);
-  if (type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR) {
-    VkAccelerationStructureDeviceAddressInfoKHR dai = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, 0, A->h };
-    A->addr = vkGetAccelerationStructureDeviceAddressKHR(g_dev, &dai);
+  vkCmdBuildAccelerationStructuresKHR(g_cmd, 1, &bi, &pri);
+  if (mode == 2) {
+    vk_barrier_all();
+    vk_submit_wait();
+    if (mid >= 0) {
+      VkAccelerationStructureDeviceAddressInfoKHR dai = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, 0, A->h };
+      A->addr = vkGetAccelerationStructureDeviceAddressKHR(g_dev, &dai);
+    }
   }
 }
 
+static void vk_mk_dsl_pl(const VkDescriptorSetLayoutBinding *b, uint32_t nb, uint32_t psz,
+                         VkDescriptorSetLayout *dsl, VkPipelineLayout *pl) {
+  VkDescriptorSetLayoutCreateInfo dli = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, nb, b };
+  VCK(vkCreateDescriptorSetLayout(g_dev, &dli, 0, dsl));
+  VkPushConstantRange pr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, psz };
+  VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 1, dsl, 1, &pr };
+  VCK(vkCreatePipelineLayout(g_dev, &pli, 0, pl));
+}
+
+static void vk_dispatch(VkPipeline p, VkPipelineLayout pl, VkDescriptorSet ds,
+                        const void *pc, uint32_t psz, uint32_t gx, uint32_t gy, uint32_t gz) {
+  vkCmdBindPipeline(g_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+  vkCmdBindDescriptorSets(g_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, 0);
+  vkCmdPushConstants(g_cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, psz, pc);
+  vkCmdDispatch(g_cmd, gx, gy, gz);
+  vk_barrier_all();
+}
+
 /* ---- Shader stage compilation (via libshaderc.so.1) ---- */
-static VkShaderModule vk_compile_stage(int stage_id, const char *dev_file, int use_common, int use_nrc, const char *defs) {
+static VkShaderModule vk_compile_stage(int stage_id, const char *dev_file, int use_nrc, const char *defs) {
   size_t src_len = 0, spv_bytes = 0;
+  int use_common = (stage_id < 9);
 #ifdef HALOCLINE_DEV
   char *src = load_shader_source_dev(dev_file, use_common, use_nrc, defs, &src_len);
   const char *nm = dev_file;
@@ -444,23 +491,25 @@ static void vk_mkpipes(const VkPipelineLayout *pls, int pl_stride, const VkShade
 #endif
 }
 
-typedef struct { VkShaderModule sms[9]; int use_nrc; } ShCompileJob;
 static void compile_main_stage_fn(int i, void *ud) {
-  ShCompileJob *j = (ShCompileJob *)ud;
-  int want_nrc = (i == SH_SCENE) && j->use_nrc;
+  int want_nrc = (i == SH_SCENE) && g_nrc.enabled;
   const char *defs = want_nrc ? "#define USE_NRC 1\n" : "";
 #ifdef HALOCLINE_DEV
   const char *fn = SH_FILES[i];
 #else
   const char *fn = 0;
 #endif
-  j->sms[i] = vk_compile_stage(i, fn, 1, want_nrc, defs);
+  ((VkShaderModule *)ud)[i] = vk_compile_stage(i, fn, want_nrc, defs);
 }
+
+static void resize_targets(float scale);
 
 /* ---- Swapchain & dev loading bar ---- */
 static void make_swapchain(void) {
   if (g_headless) return;
+#ifdef HALOCLINE_DEV
   vkDeviceWaitIdle(g_dev);
+#endif
   VkSurfaceCapabilitiesKHR cap;
   VCK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_gpu, g_surf, &cap));
 #ifdef HALOCLINE_DEV
@@ -487,6 +536,7 @@ static void make_swapchain(void) {
 #endif
   g_nsc = 8;
   VCK(vkGetSwapchainImagesKHR(g_dev, g_swc, &g_nsc, g_sci));
+  if (g_cur_scale > 0.f) resize_targets(g_cur_scale);
 }
 
 #ifdef HALOCLINE_DEV
@@ -494,23 +544,22 @@ static void draw_loading(float frac) {
   if (g_headless || !g_swc) return;
   uint32_t idx = 0;
   if (vkAcquireNextImageKHR(g_dev, g_swc, ~0ull, g_sem_acq, 0, &idx) != VK_SUCCESS) return;
-  VkCommandBuffer c = g_cmd;
   VCK(vkResetFences(g_dev, 1, &g_fence));
-  vk_begin_cmd(c);
-  img_bar1(c, g_sci[idx], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  vk_begin_cmd();
+  img_bar1(g_sci[idx], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
   VkClearColorValue bg = {{ 0.008f + 0.03f * frac, 0.024f + 0.14f * frac, 0.048f + 0.22f * frac, 1.0f }};
   VkImageSubresourceRange sr = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-  vkCmdClearColorImage(c, g_sci[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &bg, 1, &sr);
+  vkCmdClearColorImage(g_cmd, g_sci[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &bg, 1, &sr);
   int bw = g_W / 3, bh = 4, bx = (g_W - bw) / 2, by = g_H / 2, fw = (int)(bw * frac);
   if (fw < 2) fw = 2;
   uint32_t *pix = (uint32_t *)g_staging.map;
   for (int i = 0; i < bw * bh; i++) pix[i] = ((i % bw) < fw) ? 0xFFF2D45Cu : 0xFF281A10u;
   VkBufferImageCopy cp = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { bx, by, 0 }, { (uint32_t)bw, (uint32_t)bh, 1 } };
-  vkCmdCopyBufferToImage(c, g_staging.b, g_sci[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
-  img_bar1(c, g_sci[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-  VCK(vkEndCommandBuffer(c));
+  vkCmdCopyBufferToImage(g_cmd, g_staging.b, g_sci[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+  img_bar1(g_sci[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+  VCK(vkEndCommandBuffer(g_cmd));
   VkPipelineStageFlags wait = VK_PIPELINE_STAGE_TRANSFER_BIT;
-  VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 1, &g_sem_acq, &wait, 1, &c, 1, &g_sem_done[idx] };
+  VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 1, &g_sem_acq, &wait, 1, &g_cmd, 1, &g_sem_done[idx] };
   VCK(vkQueueSubmit(g_queue, 1, &si, g_fence));
   VCK(vkWaitForFences(g_dev, 1, &g_fence, 1, ~0ull));
   VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, 0, 1, &g_sem_done[idx], 1, &g_swc, &idx };
@@ -521,7 +570,7 @@ static void draw_loading(float frac) {
 #define draw_loading(f) ((void)0)
 #endif
 
-/* ---- Render target allocation & descriptor update ---- */
+/* ---- Render target allocation & zero-copy table-driven descriptor update ---- */
 static void update_descriptors(void) {
   static VkWriteDescriptorSet w[36];
   static VkDescriptorImageInfo im[36];
@@ -532,64 +581,47 @@ static void update_descriptors(void) {
   asi[0].pAccelerationStructures = &g_tlas_static.h;
   asi[1].pAccelerationStructures = &g_tlas_dyn.h;
 
+  static const uint8_t VMAP[36] = {
+    0, 1, 2, 2, 5, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 1, 2, 2, 6, 7, 6, 8, 9, 9, 10, 10, 11,
+#ifdef HALOCLINE_DEV
+    12,
+#else
+    11,
+#endif
+    0, 0, 0, 0, 0, 3, 4, 13, 14
+  };
+  VkBuffer nrc_b[4] = { NRC_BUF_W16E, NRC_BUF_B16E, NRC_BUF_SF, NRC_BUF_ST };
+
 #if !HALOCLINE_NO_FLUID_SIM
   for (int m = 0; m < 2; m++)
 #endif
   for (int k = 0; k < 2; k++) {
 #if !HALOCLINE_NO_FLUID_SIM
     VkDescriptorSet dst_ds = m ? g_ds_magma[k] : g_ds[k];
-    VkImageView v_plume = (m && g_fluid3d.v) ? g_fluid3d.v : g_plume3d.v;
 #else
     VkDescriptorSet dst_ds = g_ds[k];
-    VkImageView v_plume = g_plume3d.v;
 #endif
-    static VkImageView views[36];
-    static VkBuffer bufs[36];
-    views[0]  = views[13] = g_noise3d.v;
-    views[1]  = v_plume;         views[14] = g_plume3d.v;
-    views[2]  = views[3]  = views[15] = views[16] = g_caustic.v;
-    views[4]  = g_fontsdf.v;
-    views[17] = views[19] = g_scene_img.v;
-    views[18] = g_aux_img.v;
-    views[20] = g_hist[1 - k].v; views[21] = views[22] = g_hist[k].v;
-    views[23] = views[24] = g_bloom_img.v;
-    views[25] = g_final_img.v;
-#ifdef HALOCLINE_DEV
-    views[26] = g_final16_img.v;
-#else
-    views[26] = g_final_img.v;
-#endif
-    views[32] = g_mat_alb.v;     views[33] = g_mat_nrm.v;     views[34] = g_mat_alb.v_mip0;views[35] = g_mat_nrm.v_mip0;
-
-    bufs[7]  = g_geo_vert.b;  bufs[8]  = g_geo_idx.b;    bufs[9]  = g_mesh_range.b; bufs[10] = g_dyn_inst.b;
-    bufs[11] = g_boids.b;     bufs[12] = g_caust_accum.b;
-    bufs[27] = NRC_BUF_W16E;  bufs[28] = NRC_BUF_B16E;   bufs[29] = NRC_BUF_SF;     bufs[30] = NRC_BUF_ST;
-    bufs[31] = g_sync_buf.b;
-
     for (uint32_t i = 0; i < 36; i++) {
+      uint8_t kd = DESC_KIND[i];
       w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       w[i].dstSet = dst_ds; w[i].dstBinding = i; w[i].descriptorCount = 1;
-      uint8_t kd = DESC_KIND[i];
+      w[i].descriptorType = K2T[kd];
+      if (kd <= 3) {
+        uint8_t vi = (i == 20) ? (uint8_t)(9 - k) : (i == 21 || i == 22) ? (uint8_t)(8 + k) : VMAP[i];
+        im[i].sampler = (kd == 1) ? g_smp_rep : (kd == 2) ? g_smp_clamp : 0;
+        im[i].imageView = (vi >= 13) ? g_img[vi - 10].v_mip0 : g_img[vi].v;
 #if !HALOCLINE_NO_FLUID_SIM
-      if (m && i == 1 && g_fluid3d.v) kd = 7;
+        if (m && i == 1 && g_fluid3d.v) { im[i].sampler = g_smp_plume; im[i].imageView = g_fluid3d.v; }
 #endif
-      if (kd <= 3 || kd == 7) {
-        im[i].sampler = (kd == 1) ? g_smp_rep : (kd == 2) ? g_smp_clamp :
-#if !HALOCLINE_NO_FLUID_SIM
-                        (kd == 7) ? g_smp_plume :
-#endif
-                        0;
-        im[i].imageView = views[i];
         im[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-        w[i].descriptorType = (kd == 3) ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         w[i].pImageInfo = &im[i];
       } else if (kd == 4) {
-        bf[i].buffer = bufs[i]; bf[i].range = VK_WHOLE_SIZE;
-        w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bf[i].buffer = (i <= 12) ? g_buf[i - 7].b : (i <= 30) ? nrc_b[i - 27] : g_sync_buf.b;
+        bf[i].range = VK_WHOLE_SIZE;
         w[i].pBufferInfo = &bf[i];
       } else {
         w[i].pNext = &asi[kd - 5];
-        w[i].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
       }
     }
     vkUpdateDescriptorSets(g_dev, 36, w, 0, 0);
@@ -597,7 +629,9 @@ static void update_descriptors(void) {
 }
 
 static void resize_targets(float scale) {
+#ifdef HALOCLINE_DEV
   vkDeviceWaitIdle(g_dev);
+#endif
   g_cur_scale = scale;
   g_fw = (uint32_t)((int)(g_W * scale + 0.5f) & ~1);
   g_fh = (uint32_t)((int)(g_H * scale + 0.5f) & ~1);
@@ -606,7 +640,6 @@ static void resize_targets(float scale) {
   g_taa_mips = 1;
   for (uint32_t m = g_fw > g_fh ? g_fw : g_fh; m > 16 && g_taa_mips < 7; m >>= 1) g_taa_mips++;
 
-  VkImageUsageFlags u_rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 #ifdef HALOCLINE_DEV
   enum { N_RT = 7 };
 #else
@@ -620,17 +653,17 @@ static void resize_targets(float scale) {
       vkFreeMemory(g_dev, g_rt[i].m, 0);
     }
 #endif
-    g_rt[i] = vk_mkimg(i < 5 ? g_fw : (uint32_t)g_W, i < 5 ? g_fh : (uint32_t)g_H, 1,
-                       (i == 5) ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT,
-                       (i == 2 || i == 3) ? g_taa_mips : 1u, u_rw);
+    vk_mkimg_ex(&g_rt[i], i < 5 ? g_fw : (uint32_t)g_W, i < 5 ? g_fh : (uint32_t)g_H, 1, 1,
+                (i == 5) ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT,
+                (i == 2 || i == 3) ? g_taa_mips : 1u);
   }
   g_prev_time = -10.0f;
   update_descriptors();
 }
 
 static int act_at(float t) {
-  static const float ends[6] = { 30.f, 60.f, 90.f, 120.f, 142.5f, 168.75f };
-  for (int i = 0; i < 6; i++) if (t < ends[i]) return i;
+  static const uint8_t ends[6] = { 8, 16, 24, 32, 38, 45 }; /* * 3.75s = 30,60,90,120,142.5,168.75 */
+  for (int i = 0; i < 6; i++) if (t < (float)ends[i] * 3.75f) return i;
   return 6;
 }
 
@@ -640,137 +673,124 @@ static float halton(uint32_t i, uint32_t b) {
   return r;
 }
 
-static void dispatch_pipe(VkCommandBuffer c, int pid, const PushC *pc, uint32_t gx, uint32_t gy, uint32_t gz) {
+static void dispatch_pipe(int pid, const PushC *pc, uint32_t gx, uint32_t gy, uint32_t gz) {
 #if !HALOCLINE_NO_FLUID_SIM
   VkDescriptorSet ds = (pid == SH_SCENE && (((pc->flags >> 8) & 0xFFu) == 3u) && g_fluid3d.v)
                      ? g_ds_magma[g_hcur] : g_ds[g_hcur];
 #else
   VkDescriptorSet ds = g_ds[g_hcur];
 #endif
-  vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, g_pipes[pid]);
-  vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, g_pl, 0, 1, &ds, 0, 0);
-  vkCmdPushConstants(c, g_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushC), pc);
-  vkCmdDispatch(c, gx, gy, gz);
-  vk_barrier_all(c);
-}
-
-static void refit_anim_group(VkCommandBuffer c, const PushC *base_pc, float p2_val, uint32_t vcnt,
-                             int m_off, int m_cnt, int refit_static) {
-  if (!vcnt) return;
-  PushC pc = *base_pc;
-  pc.p2 = p2_val;
-  if (p2_val == 1.0f) pc.n_dyn = vcnt;
-  dispatch_pipe(c, SH_SIM_BOIDS, &pc, (vcnt + 63u) / 64u, 1, 1);
-  VkBuildAccelerationStructureFlagsKHR fl = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
-  for (int k = 0; k < m_cnt; k++) {
-    int mid = ANIM_MESHES[m_off + k];
-    VkAccelerationStructureGeometryKHR g = as_geom_tri(mid);
-    as_cmd(c, &g_blas[mid], &g, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, fl, g_geo.ranges[mid].i_cnt / 3u, 1);
-  }
-  vk_barrier_all(c);
-  if (refit_static) {
-    VkAccelerationStructureGeometryKHR gt = as_geom_inst(g_static_inst_buf.addr);
-    as_cmd(c, &g_tlas_static, &gt, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, fl, g_geo.ninst, 1);
-    vk_barrier_all(c);
-  }
+  vk_dispatch(g_pipes[pid], g_pl, ds, pc, sizeof(PushC), gx, gy, gz);
 }
 
 /* ---- Unified Frame Recorder (handles normal frames, 4K export, AND lightweight NRC pre-warm!) ---- */
 #ifdef HALOCLINE_DEV
-static void record_frame_ex(VkCommandBuffer c, float t, int export_mode, int spp_idx, int spp_total,
+static void record_frame_ex(float t, int export_mode, int spp_idx, int spp_total,
                             int reset_hist, int do_nrc_train, int warm_only, uint32_t frame_num) {
 #else
-static void record_frame_ex(VkCommandBuffer c, float t, int reset_hist, int do_nrc_train, int warm_only, uint32_t frame_num) {
+static void record_frame_ex(float t, int reset_hist, int do_nrc_train, int warm_only, uint32_t frame_num) {
   enum { export_mode = 0, spp_idx = 0, spp_total = 1 };
 #endif
   int act = act_at(t);
   int hist_valid = (!warm_only && !reset_hist && act == g_prev_act && fabsf(t - g_prev_time) < 0.25f) ? 1 : 0;
-  static const uint16_t ACT_NDYN[N_ACTS] = { 10006, 10006, 1024, 4096, 1280, 6000, 1814 };
+  static const uint16_t ACT_NDYN[N_ACTS] = { 14006, 14006, 2048, 4096, 1792, 8192, 3216 };
+  static const int8_t ACT_AGRP[N_ACTS] = { 0, 0, 2, -1, -1, 1, 3 };
   uint32_t n_dyn = ACT_NDYN[act];
   uint32_t hidx = export_mode ? (uint32_t)(spp_idx + 1) : ((frame_num & 63u) + 1u);
 
-  static PushC pc;
-  pc.time = t; pc.prev_time = hist_valid ? g_prev_time : t;
-  pc.w = g_fw; pc.h = g_fh; pc.out_w = (uint32_t)g_W; pc.out_h = (uint32_t)g_H;
-  pc.frame = frame_num;
-  pc.flags = (uint32_t)(hist_valid | (export_mode ? 2 : 0) | (g_nrc.enabled ? 4 : 0)
+  PushC *pc = &g_pc;
+  pc->time = t; pc->prev_time = hist_valid ? g_prev_time : t;
+  pc->w = g_fw; pc->h = g_fh; pc->out_w = (uint32_t)g_W; pc->out_h = (uint32_t)g_H;
+  pc->frame = frame_num;
+  pc->flags = (uint32_t)(hist_valid | (export_mode ? 2 : 0) | (g_nrc.enabled ? 4 : 0)
 #ifdef HALOCLINE_DEV
              | (dev_nrc_dream ? 8 : 0)
 #endif
              ) | ((uint32_t)act << 8);
-  pc.jx = halton(hidx, 2) - 0.5f; pc.jy = halton(hidx, 3) - 0.5f;
-  pc.scale = g_cur_scale; pc.exposure = 1.0f;
-  memcpy(pc.nrc_off, g_nrc.off16, 20);
+  pc->jx = halton(hidx, 2) - 0.5f; pc->jy = halton(hidx, 3) - 0.5f;
+  pc->exposure = 1.0f;
+  memcpy(pc->nrc_off, g_nrc.off16, 20);
 #ifdef HALOCLINE_DEV
-  pc.p0 = (float)spp_idx; pc.p1 = (float)spp_total;
+  pc->p0 = (float)spp_idx; pc->p1 = (float)spp_total;
 #endif
-  pc.p2 = 0.0f;
-  pc.sync_len = NSYNC; pc.n_dyn = n_dyn;
+  pc->sync_len = NSYNC;
 
   if (!warm_only) {
-    vkCmdResetQueryPool(c, g_qpool, 0, 2);
-    vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_qpool, 0);
+    vkCmdResetQueryPool(g_cmd, g_qpool, 0, 2);
+    vkCmdWriteTimestamp(g_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_qpool, 0);
 #if HALOCLINE_USE_NRC
     if (g_nrc.enabled && g_nrc.snap_ready[act] && act != g_nrc.active_snap_act)
-      nrc_record_restore_act(c, act);
+      nrc_record_restore_act(act);
 #endif
   }
 
   if (act <= 1 || (act == 4 && t < 138.2f) || act >= 5) {
-    vkCmdFillBuffer(c, g_caust_accum.b, 0, (VkDeviceSize)CAUST_SZ * CAUST_SZ * 16u, 0);
-    vk_barrier_all(c);
+    vkCmdFillBuffer(g_cmd, g_caust_accum.b, 0, VK_WHOLE_SIZE, 0);
+    vk_barrier_all();
     for (int p = 0; p < 2; p++) {
-      pc.p2 = (float)p;
-      dispatch_pipe(c, SH_BAKE_CAUSTIC, &pc, CAUST_SZ / 8u, CAUST_SZ / 8u, 1);
+      pc->p2 = (float)p;
+      dispatch_pipe(SH_BAKE_CAUSTIC, pc, CAUST_SZ / 8u, CAUST_SZ / 8u, 1);
     }
   }
 
-  if (act == 5) refit_anim_group(c, &pc, 2.0f, g_geo.ranges[MESH_DYN_NARWHAL].v_cnt * 3u, 6, 3, 0);
-  if (act == 6) refit_anim_group(c, &pc, 4.0f, g_geo.ranges[MESH_DYN_BIRD].v_cnt * 4u, 13, 4, 0);
+  int ag = ACT_AGRP[act];
+  if (ag >= 0) {
+    uint32_t vcnt = 0;
+    for (int k = ANIM_OFF[ag]; k < ANIM_OFF[ag + 1]; k++) vcnt += g_geo.ranges[ANIM_MESHES[k]].v_cnt;
+    pc->p2 = (float)(ag + 1);
+    pc->n_dyn = vcnt;
+    dispatch_pipe(SH_SIM_BOIDS, pc, (vcnt + 63u) / 64u, 1, 1);
+    VkBuildAccelerationStructureFlagsKHR fl = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+    for (int k = ANIM_OFF[ag]; k < ANIM_OFF[ag + 1]; k++) {
+      int mid = ANIM_MESHES[k];
+      as_exec(&g_blas[mid], mid, 0, fl, g_geo.ranges[mid].i_cnt / 3u, 1);
+    }
+    vk_barrier_all();
+    if (!(ag & 1)) {
+      as_exec(&g_tlas_static, -1, g_static_inst_buf.addr, fl, g_geo.ninst, 1);
+      vk_barrier_all();
+    }
+  }
 
-  pc.p2 = 0.0f;
-  dispatch_pipe(c, SH_SIM_BOIDS, &pc, (n_dyn + 63u) / 64u, 1, 1);
-  VkAccelerationStructureGeometryKHR gt = as_geom_inst(g_dyn_inst.addr);
-  as_cmd(c, &g_tlas_dyn, &gt, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
-         VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR, n_dyn, 0);
-  vk_barrier_all(c);
-
-  if (act <= 1) refit_anim_group(c, &pc, 1.0f, g_kelp_anim_v_total, 0, 6, 1);
-  if (act == 2) refit_anim_group(c, &pc, 3.0f, g_act2_phys_v_total, 9, 4, 1);
+  pc->p2 = 0.0f;
+  pc->n_dyn = n_dyn;
+  dispatch_pipe(SH_SIM_BOIDS, pc, (n_dyn + 63u) / 64u, 1, 1);
+  as_exec(&g_tlas_dyn, -1, g_dyn_inst.addr, VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR, n_dyn, 0);
+  vk_barrier_all();
 
   uint32_t gx = (g_fw + 7u) / 8u, gy = (g_fh + 7u) / 8u;
-  dispatch_pipe(c, SH_SCENE, &pc, gx, gy, 1);
+  dispatch_pipe(SH_SCENE, pc, gx, gy, 1);
 
   if (g_nrc.enabled && do_nrc_train)
-    nrc_record_step(c, ((g_fw + 15u) / 16u) * ((g_fh + 15u) / 16u));
+    nrc_record_step(((g_fw + 15u) / 16u) * ((g_fh + 15u) / 16u));
 
   if (warm_only) return;
 
-  dispatch_pipe(c, SH_TAA, &pc, gx, gy, 1);
-  gen_mips(c, &g_hist[g_hcur]);
-  dispatch_pipe(c, SH_DOF_BLOOM, &pc, gx, gy, 1);
-  dispatch_pipe(c, SH_POST, &pc, ((uint32_t)g_W + 7u) / 8u, ((uint32_t)g_H + 7u) / 8u, 1);
-  vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_qpool, 1);
+  dispatch_pipe(SH_TAA, pc, gx, gy, 1);
+  gen_mips(&g_hist[g_hcur]);
+  dispatch_pipe(SH_DOF_BLOOM, pc, gx, gy, 1);
+  dispatch_pipe(SH_POST, pc, ((uint32_t)g_W + 7u) / 8u, ((uint32_t)g_H + 7u) / 8u, 1);
+  vkCmdWriteTimestamp(g_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_qpool, 1);
 }
 #ifdef HALOCLINE_DEV
-#define record_frame(c, t, ex, si, st, rh, dn) record_frame_ex(c, t, ex, si, st, rh, dn, 0, g_frame_idx)
-#define record_warm(c, t, fn)                  record_frame_ex(c, t, 0, 0, 1, 1, 1, 1, fn)
+#define record_frame(t, ex, si, st, rh, dn) record_frame_ex(t, ex, si, st, rh, dn, 0, g_frame_idx)
+#define record_warm(t, fn)                  record_frame_ex(t, 0, 0, 1, 1, 1, 1, fn)
 #else
-#define record_frame(c, t, ex, si, st, rh, dn) record_frame_ex(c, t, rh, dn, 0, g_frame_idx)
-#define record_warm(c, t, fn)                  record_frame_ex(c, t, 1, 1, 1, fn)
+#define record_frame(t, ex, si, st, rh, dn) record_frame_ex(t, rh, dn, 0, g_frame_idx)
+#define record_warm(t, fn)                  record_frame_ex(t, 1, 1, 1, fn)
 #endif
 
-static double read_gpu_ms(void) {
+static float read_gpu_ms(void) {
   uint64_t ts[2] = { 0, 0 };
   vkGetQueryPoolResults(g_dev, g_qpool, 0, 2, 16, ts, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-  return (double)(ts[1] - ts[0]) * (double)g_gpup.limits.timestampPeriod * 1e-6;
+  return (float)(ts[1] - ts[0]) * g_gpup.limits.timestampPeriod * 1e-6f;
 }
 
 static void render_offline_frame(float t, int reset_hist, int do_nrc) {
   g_hcur ^= 1;
-  vk_begin_cmd(g_cmd);
-  record_frame(g_cmd, t, 0, 0, 1, reset_hist, do_nrc);
-  vk_submit_wait(g_cmd, g_fence);
+  vk_begin_cmd();
+  record_frame(t, 0, 0, 1, reset_hist, do_nrc);
+  vk_submit_wait();
   g_gpu_ms = read_gpu_ms();
   g_prev_time = t; g_prev_act = act_at(t); g_frame_idx++;
 }
@@ -793,12 +813,10 @@ static void vulkan_init(void) {
 
   uint32_t ng = 8; VkPhysicalDevice gpus[8];
   vkEnumeratePhysicalDevices(g_inst, &ng, gpus);
-  g_gpu = gpus[0];
   for (uint32_t i = 0; i < ng; i++) {
-    vkGetPhysicalDeviceProperties(gpus[i], &g_gpup);
-    if (g_gpup.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) { g_gpu = gpus[i]; break; }
+    vkGetPhysicalDeviceProperties(g_gpu = gpus[i], &g_gpup);
+    if (g_gpup.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) break;
   }
-  vkGetPhysicalDeviceProperties(g_gpu, &g_gpup);
   vkGetPhysicalDeviceMemoryProperties(g_gpu, &g_memp);
 
 #ifdef HALOCLINE_DEV
@@ -814,17 +832,15 @@ static void vulkan_init(void) {
 #endif
 
   int have_cv = 0;
-#if HALOCLINE_USE_NRC
+#if HALOCLINE_USE_NRC && defined(HALOCLINE_DEV)
   uint32_t ne = 0;
   vkEnumerateDeviceExtensionProperties(g_gpu, 0, &ne, 0);
   VkExtensionProperties *ep = (VkExtensionProperties *)malloc(ne * sizeof *ep);
   vkEnumerateDeviceExtensionProperties(g_gpu, 0, &ne, ep);
   for (uint32_t i = 0; i < ne; i++)
     if (!memcmp(ep[i].extensionName, VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME, sizeof(VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME))) have_cv = 1;
-  SHIP_FREE(ep);
-#ifdef HALOCLINE_DEV
+  free(ep);
   if (dev_no_nrc) have_cv = 0;
-#endif
 #endif
 
 #ifdef HALOCLINE_DEV
@@ -844,40 +860,52 @@ static void vulkan_init(void) {
     VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
 #endif
   };
-  uint32_t nd = 4u + (uint32_t)have_cv;
+  uint32_t nd = 4u + (uint32_t)HALOCLINE_USE_NRC;
 #endif
 #if HALOCLINE_USE_NRC
   static const VkPhysicalDeviceCooperativeVectorFeaturesNV f_cv = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV, 0, 1, 1 };
 #endif
-  static VkPhysicalDeviceRayQueryFeaturesKHR f_rq = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, 0, 1 };
+  static VkPhysicalDeviceRayQueryFeaturesKHR f_rq = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+#if HALOCLINE_USE_NRC && !defined(HALOCLINE_DEV)
+    (void *)&f_cv,
+#else
+    0,
+#endif
+    1 };
   static const VkPhysicalDeviceAccelerationStructureFeaturesKHR f_as = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &f_rq, 1 };
   static const VkPhysicalDeviceVulkan13Features f13 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = (void *)&f_as, .synchronization2 = 1, .maintenance4 = 1 };
   static const VkPhysicalDeviceVulkan12Features f12 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = (void *)&f13,
     .shaderFloat16 = 1, .bufferDeviceAddress = 1, .vulkanMemoryModel = 1, .vulkanMemoryModelDeviceScope = 1 };
   static const VkPhysicalDeviceFeatures2 f2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = (void *)&f12,
     .features = { .samplerAnisotropy = 1, .shaderInt64 = 1 } };
-#if HALOCLINE_USE_NRC
+#if HALOCLINE_USE_NRC && defined(HALOCLINE_DEV)
   f_rq.pNext = have_cv ? (void *)&f_cv : 0;
 #endif
 
   static const float prio = 1.0f;
   VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, 0, 0, g_qfam, 1, &prio };
   VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, 1, &qci, 0, 0, nd, dexts, 0 };
+#if HALOCLINE_USE_NRC && !defined(HALOCLINE_DEV)
+  have_cv = 1;
+  if (vkCreateDevice(g_gpu, &dci, 0, &g_dev) != VK_SUCCESS) {
+    have_cv = 0; f_rq.pNext = 0; dci.enabledExtensionCount = 4;
+    VCK(vkCreateDevice(g_gpu, &dci, 0, &g_dev));
+  }
+#else
   VCK(vkCreateDevice(g_gpu, &dci, 0, &g_dev));
+#endif
   vk_load_device(g_dev);
   vkGetDeviceQueue(g_dev, g_qfam, 0, &g_queue);
 
   VkCommandPoolCreateInfo cpi = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, 0, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, g_qfam };
   VCK(vkCreateCommandPool(g_dev, &cpi, 0, &g_cpool));
-  VkCommandBufferAllocateInfo cbai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 0, g_cpool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 2 };
-  VCK(vkAllocateCommandBuffers(g_dev, &cbai, g_cmds));
+  VkCommandBufferAllocateInfo cbai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 0, g_cpool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 };
+  VCK(vkAllocateCommandBuffers(g_dev, &cbai, &g_cmd));
 
   static const VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, 0, VK_FENCE_CREATE_SIGNALED_BIT };
   VCK(vkCreateFence(g_dev, &fci, 0, &g_fence));
-  VCK(vkCreateFence(g_dev, &fci, 0, &g_fence_ot));
   static const VkSemaphoreCreateInfo smci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-  VCK(vkCreateSemaphore(g_dev, &smci, 0, &g_sem_acq));
-  for (int i = 0; i < 8; i++) VCK(vkCreateSemaphore(g_dev, &smci, 0, &g_sem_done[i]));
+  for (int i = 0; i < 9; i++) VCK(vkCreateSemaphore(g_dev, &smci, 0, &g_sem[i]));
 
   static const VkQueryPoolCreateInfo qpi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, 0, 0, VK_QUERY_TYPE_TIMESTAMP, 4, 0 };
   VCK(vkCreateQueryPool(g_dev, &qpi, 0, &g_qpool));
@@ -889,7 +917,7 @@ static void vulkan_init(void) {
   VkSamplerCreateInfo sri = sri0;
   VCK(vkCreateSampler(g_dev, &sri, 0, &g_smp_rep));
   sri.addressModeU = sri.addressModeV = sri.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-  sri.anisotropyEnable = 0; sri.maxAnisotropy = 1.0f;
+  sri.anisotropyEnable = 0;
   VCK(vkCreateSampler(g_dev, &sri, 0, &g_smp_clamp));
 #if !HALOCLINE_NO_FLUID_SIM
   sri.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
@@ -903,24 +931,15 @@ static void vulkan_init(void) {
   static const VkDescriptorPoolCreateInfo dpci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 16, 4, dps };
   VCK(vkCreateDescriptorPool(g_dev, &dpci, 0, &g_dpool));
 
-  g_staging = vk_mkbuf(STAGING_SZ, 1);
+  vk_mkbuf(&g_staging, STAGING_SZ, 1);
   make_swapchain();
 
-  static const VkDescriptorType K2T[7] = {
-    0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-    VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
-  };
   static VkDescriptorSetLayoutBinding b[36];
   for (uint32_t i = 0; i < 36; i++) {
     b[i].binding = i; b[i].descriptorType = K2T[DESC_KIND[i]];
     b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
   }
-  VkDescriptorSetLayoutCreateInfo dli = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 36, b };
-  VCK(vkCreateDescriptorSetLayout(g_dev, &dli, 0, &g_dsl));
-  static const VkPushConstantRange pr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushC) };
-  VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 1, &g_dsl, 1, &pr };
-  VCK(vkCreatePipelineLayout(g_dev, &pli, 0, &g_pl));
+  vk_mk_dsl_pl(b, 36, sizeof(PushC), &g_dsl, &g_pl);
   VkDescriptorSetLayout dls[2] = { g_dsl, g_dsl };
   VkDescriptorSetAllocateInfo dai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, g_dpool, 2, dls };
   VCK(vkAllocateDescriptorSets(g_dev, &dai, g_ds));
@@ -941,19 +960,11 @@ static void preload_all(void) {
   pthread_create(&mus_thr, 0, music_preload_thread, 0);
 
   /* Compile 9 main compute shaders in parallel via pthread par_for (zero OpenMP!) */
-  int use_nrc = g_nrc.enabled;
   shaderc_init_api();
-  ShCompileJob shj = { .use_nrc = use_nrc };
-  par_for(9, 9, compile_main_stage_fn, &shj);
-  vk_mkpipes(&g_pl, 0, shj.sms, 9, g_pipes);
+  VkShaderModule sms[9];
+  par_for(9, 9, compile_main_stage_fn, sms);
+  vk_mkpipes(&g_pl, 0, sms, 9, g_pipes);
   draw_loading(0.25f);
-
-  /* Palatino SDF title atlas */
-  float *sdf = bake_font_sdf_atlas();
-  g_fontsdf = vk_mkimg(FONT_W, FONT_H, 1, VK_FORMAT_R32_SFLOAT, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-  vk_upload_img(&g_fontsdf, sdf, (size_t)FONT_W * FONT_H * sizeof(float));
-  SHIP_FREE(sdf);
-  draw_loading(0.40f);
 
   /* Generate procedural 3D meshes & build BLASes + static & dynamic TLASes */
 #ifdef HALOCLINE_DEV
@@ -969,29 +980,21 @@ static void preload_all(void) {
   dev_audit_act5_narwhal_clearance();
 #endif
   g_kelp_rest_off = g_geo.nv;
-  uint32_t kelp_vsum = 0;
-  for (int k = 0; k < 6; k++) kelp_vsum += g_geo.ranges[ANIM_MESHES[k]].v_cnt;
-  geo_reserve_v(kelp_vsum);
-  for (int k = 0; k < 6; k++) {
+  for (int k = 0; k < 9; k++) {
     MeshRange *mr = &g_geo.ranges[ANIM_MESHES[k]];
+    geo_reserve_v(mr->v_cnt);
     memcpy(g_geo.verts + g_geo.nv, g_geo.verts + mr->v_off, (size_t)mr->v_cnt * sizeof(GeoVert));
     g_geo.nv += mr->v_cnt;
   }
-  g_kelp_anim_v_total = kelp_vsum;
 
-  struct { VkBuf *b; const void *src; VkDeviceSize sz; } gbufs[3] = {
-    { &g_geo_vert,   g_geo.verts,  (VkDeviceSize)g_geo.nv * sizeof(GeoVert) },
-    { &g_geo_idx,    g_geo.idx,    (VkDeviceSize)g_geo.ni * sizeof(uint32_t) },
-    { &g_mesh_range, g_geo.ranges, sizeof(g_geo.ranges) }
-  };
-  for (int i = 0; i < 3; i++) { *gbufs[i].b = vk_mkbuf(gbufs[i].sz, 0); vk_upload(gbufs[i].b, gbufs[i].src, gbufs[i].sz); }
+  const void *gsrc[3] = { g_geo.verts, g_geo.idx, g_geo.ranges };
+  VkDeviceSize gsz[3] = { (VkDeviceSize)g_geo.nv * sizeof(GeoVert), (VkDeviceSize)g_geo.ni * sizeof(uint32_t), sizeof(g_geo.ranges) };
+  for (int i = 0; i < 3; i++) { vk_mkbuf(&g_buf[i], gsz[i], 0); vk_upload(&g_buf[i], gsrc[i], gsz[i]); }
 
-  for (int m = 0; m < MESH_COUNT; m++) {
-    VkAccelerationStructureGeometryKHR g = as_geom_tri(m);
-    as_init(&g_blas[m], &g, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+  for (int m = 0; m < MESH_COUNT; m++)
+    as_exec(&g_blas[m], m, 0,
             VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | (is_anim_blas(m) ? VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR : 0u),
-            g_geo.ranges[m].i_cnt / 3u);
-  }
+            g_geo.ranges[m].i_cnt / 3u, 2);
 
   VkAccelerationStructureInstanceKHR *inst = (VkAccelerationStructureInstanceKHR *)calloc(g_geo.ninst, sizeof *inst);
   for (uint32_t i = 0; i < g_geo.ninst; i++) {
@@ -1001,85 +1004,75 @@ static void preload_all(void) {
     inst[i].flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
     inst[i].accelerationStructureReference = g_blas[g_geo.insts[i].blas_id].addr;
   }
-  g_static_inst_buf = vk_mkbuf((VkDeviceSize)g_geo.ninst * sizeof *inst, 0);
+  vk_mkbuf(&g_static_inst_buf, (VkDeviceSize)g_geo.ninst * sizeof *inst, 0);
   vk_upload(&g_static_inst_buf, inst, (VkDeviceSize)g_geo.ninst * sizeof *inst);
   SHIP_FREE(inst);
-  VkAccelerationStructureGeometryKHR gts = as_geom_inst(g_static_inst_buf.addr);
-  as_init(&g_tlas_static, &gts, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
-          VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR, g_geo.ninst);
+  as_exec(&g_tlas_static, -1, g_static_inst_buf.addr,
+          VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR, g_geo.ninst, 2);
 
-  struct { VkBuf *b; VkDeviceSize sz; } zbufs[3] = {
-    { &g_dyn_inst,    (VkDeviceSize)N_DYN_MAX * sizeof(VkAccelerationStructureInstanceKHR) },
-    { &g_boids,       (VkDeviceSize)N_DYN_MAX * 48u },
-    { &g_caust_accum, (VkDeviceSize)CAUST_SZ * CAUST_SZ * 16u }
+  static const VkDeviceSize zsz[3] = {
+    (VkDeviceSize)N_DYN_MAX * sizeof(VkAccelerationStructureInstanceKHR),
+    (VkDeviceSize)N_DYN_MAX * 48u,
+    (VkDeviceSize)CAUST_SZ * CAUST_SZ * 16u
   };
-  for (int i = 0; i < 3; i++) *zbufs[i].b = vk_mkbuf(zbufs[i].sz, 0);
-  VkCommandBuffer c0 = vk_oneshot_begin();
-  for (int i = 0; i < 3; i++) vkCmdFillBuffer(c0, zbufs[i].b->b, 0, VK_WHOLE_SIZE, 0);
-  vk_oneshot_end(c0);
-  VkAccelerationStructureGeometryKHR gtd = as_geom_inst(g_dyn_inst.addr);
-  as_init(&g_tlas_dyn, &gtd, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
-          VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR, N_DYN_MAX);
+  for (int i = 0; i < 3; i++) vk_mkbuf(&g_buf[3 + i], zsz[i], 0);
+  vk_begin_cmd();
+  for (int i = 0; i < 3; i++) vkCmdFillBuffer(g_cmd, g_buf[3 + i].b, 0, VK_WHOLE_SIZE, 0);
+  vk_submit_wait();
+  as_exec(&g_tlas_dyn, -1, g_dyn_inst.addr, VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR, N_DYN_MAX, 2);
   SHIP_FREE(g_geo.verts); SHIP_FREE(g_geo.idx); SHIP_FREE(g_geo.insts);
   draw_loading(0.60f);
 
-  /* Table-driven allocation of all baked volumes, 4096^2x10 PBR atlas (13 mips), 1024^2 caustic map */
-  static const struct { uint16_t w, h, d; uint8_t l, m, rgba8; } simg_cfg[IMG_STATIC_CNT] = {
+  /* Table-driven allocation of baked volumes, 4096^2x10 PBR atlas, 2048^2 caustic map & Palatino SDF font */
+  static const struct { uint16_t w, h, d; uint8_t l, m, fk; } simg_cfg[6] = {
     { 256, 256, 256, 1, 1, 0 },
     { 256, 256, 256, 1, 1, 0 },
     { CAUST_SZ, CAUST_SZ, 1, 1, 1, 0 },
     { MAT_SZ, MAT_SZ, 1, MAT_LAYERS, MAT_MIPS, 1 },
     { MAT_SZ, MAT_SZ, 1, MAT_LAYERS, MAT_MIPS, 1 },
-#if !HALOCLINE_NO_FLUID_SIM
-    { FLUID_NX, FLUID_NY, FLUID_NZ, 1, 1, 0 },
-#endif
+    { FONT_W, FONT_H, 1, 1, 1, 2 },
   };
-  VkImageUsageFlags u_rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-  for (int i = 0; i < IMG_STATIC_CNT; i++)
-    g_simg[i] = vk_mkimg_ex(simg_cfg[i].w, simg_cfg[i].h, simg_cfg[i].d, simg_cfg[i].l,
-                            simg_cfg[i].rgba8 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT,
-                            simg_cfg[i].m, u_rw);
+  static const VkFormat sfmt[3] = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32_SFLOAT };
+  for (int i = 0; i < 6; i++)
+    vk_mkimg_ex(&g_img[i], simg_cfg[i].w, simg_cfg[i].h, simg_cfg[i].d, simg_cfg[i].l, sfmt[simg_cfg[i].fk], simg_cfg[i].m);
+#if !HALOCLINE_NO_FLUID_SIM
+  vk_mkimg_ex(&g_fluid3d, FLUID_NX, FLUID_NY, FLUID_NZ, 1, VK_FORMAT_R16G16B16A16_SFLOAT, 1);
+#endif
+  float *sdf = bake_font_sdf_atlas();
+  vk_upload_img(&g_fontsdf, sdf, (size_t)FONT_W * FONT_H * sizeof(float));
+  SHIP_FREE(sdf);
 
-  g_sync_buf = vk_mkbuf((VkDeviceSize)SYNC_BUF_UINTS * 4u, 1);
+  vk_mkbuf(&g_sync_buf, (VkDeviceSize)SYNC_BUF_UINTS * 4u, 1);
   memset(g_sync_buf.map, 0, (size_t)SYNC_BUF_UINTS * 4u);
   uint32_t *su = (uint32_t *)g_sync_buf.map + SYNC_HDR_FLOATS;
   uint64_t *addrs = (uint64_t *)su;
-  static const uint8_t bmap[12][2] = {
-    { 0, MESH_DYN_FISH }, { 1, MESH_DYN_MANTA }, { 2, MESH_DYN_CRYSTAL }, { 3, MESH_DYN_NARWHAL },
+  static const uint8_t bmap[14][2] = {
+    { 0, MESH_DYN_FISH }, { 2, MESH_DYN_CRYSTAL }, { 3, MESH_DYN_NARWHAL },
     { 8, MESH_DYN_BUBBLE }, { 9, MESH_DYN_VSQUID }, { 10, MESH_DYN_BIRD },
     { 13, MESH_DYN_NARWHAL1 }, { 14, MESH_DYN_NARWHAL2 },
-    { 68, MESH_DYN_BIRD1 }, { 69, MESH_DYN_BIRD2 }, { 70, MESH_DYN_BIRD3 }
+    { 68, MESH_DYN_BIRD1 }, { 69, MESH_DYN_BIRD2 }, { 70, MESH_DYN_BIRD3 },
+    { 71, MESH_DYN_MANTA }, { 72, MESH_DYN_MANTA1 }, { 73, MESH_DYN_MANTA2 }
   };
-  for (int i = 0; i < 12; i++) addrs[bmap[i][0]] = g_blas[bmap[i][1]].addr;
+  for (int i = 0; i < 14; i++) addrs[bmap[i][0]] = g_blas[bmap[i][1]].addr;
   su[22]  = g_kelp_rest_off;
-  su[23]  = (uint32_t)MESH_KELP3 | ((uint32_t)MESH_REEF_SEAFAN << 16);
-  su[24]  = (uint32_t)MESH_REEF_SEAFAN1;
-  su[25]  = g_kelp_anim_v_total;
   su[30]  = g_narwhal_rest_voff;
-  su[31]  = (uint32_t)MESH_DYN_NARWHAL1 | ((uint32_t)MESH_DYN_NARWHAL2 << 16);
   memcpy(su + 32, g_vent_mouths, sizeof g_vent_mouths);
-  su[132] = (uint32_t)MESH_SEA_FAN1 | ((uint32_t)MESH_GLASS_SPONGE1 << 16);
-  su[133] = (uint32_t)MESH_DYN_BIRD1 | ((uint32_t)MESH_DYN_BIRD2 << 16);
-  su[134] = (uint32_t)MESH_DYN_BIRD3;
-  su[135] = g_act2_phys_v_total;
 
-  nrc_init(g_dev, g_dpool, use_nrc);
+  nrc_init(g_nrc.enabled);
   resize_targets(1.0f);
 
   /* GPU Bake 256^3 noise, 256^3 plume & 4096^2 x 10-layer PBR material atlas */
-  static PushC bpc;
-  VkCommandBuffer cb = vk_oneshot_begin();
-  dispatch_pipe(cb, SH_BAKE_NOISE, &bpc, 64, 64, 64);
-  dispatch_pipe(cb, SH_BAKE_WORLD, &bpc, 64, 64, 64);
+  vk_begin_cmd();
+  dispatch_pipe(SH_BAKE_NOISE, &g_pc, 64, 64, 64);
+  dispatch_pipe(SH_BAKE_WORLD, &g_pc, 64, 64, 64);
   for (int p = 0; p < 3; p++) {
-    bpc.p2 = (float)p;
-    dispatch_pipe(cb, SH_BAKE_MATS, &bpc, MAT_SZ / 8u, MAT_SZ / 8u, MAT_LAYERS);
+    g_pc.p2 = (float)p;
+    dispatch_pipe(SH_BAKE_MATS, &g_pc, MAT_SZ / 8u, MAT_SZ / 8u, MAT_LAYERS);
   }
 #if HALOCLINE_NO_TEX_SYNTH
-  gen_mips(cb, &g_mat_alb);
-  gen_mips(cb, &g_mat_nrm);
+  for (int i = IMG_MAT_ALB; i <= IMG_MAT_NRM; i++) gen_mips(&g_img[i]);
 #endif
-  vk_oneshot_end(cb);
+  vk_submit_wait();
   draw_loading(0.74f);
 
   pthread_join(mus_thr, 0);
@@ -1087,10 +1080,9 @@ static void preload_all(void) {
 
 #if !HALOCLINE_NO_TEX_SYNTH
   TexSynthStats ts = tex_synth_generate(upload_mat_layer_2k);
-  cb = vk_oneshot_begin();
-  gen_mips(cb, &g_mat_alb);
-  gen_mips(cb, &g_mat_nrm);
-  vk_oneshot_end(cb);
+  vk_begin_cmd();
+  for (int i = IMG_MAT_ALB; i <= IMG_MAT_NRM; i++) gen_mips(&g_img[i]);
+  vk_submit_wait();
 #ifdef HALOCLINE_DEV
   fprintf(stderr, "RAM-Precompute #1 (tex_synth): %dx 2048^2->4096^2 PBR layers in %.2fs (RD %.2fs, up %.2fs) | RAM %.1f MB\n",
           ts.n_layers, ts.synth_sec, ts.rd_sec, ts.upload_sec, ts.ram_mb);
@@ -1107,64 +1099,59 @@ static void preload_all(void) {
 #endif
   draw_loading(0.88f);
 
-#if HALOCLINE_USE_NRC
-  if (g_nrc.enabled) {
-#ifdef HALOCLINE_DEV
-    double tw0 = now_sec();
-#endif
-    static const uint8_t a0[N_ACTS] = { 2, 31, 61, 91, 121, 144, 169 };
-    for (int a = 0; a < N_ACTS; a++) {
-      nrc_reset_to_init();
-      int nsteps = (a == 6) ? 16 : 28;
-      int dt_step = (a == 6) ? 1 : (a == 4 ? 6 : 7);
-      for (int s = 0; s < nsteps; s += 4) {
-        vk_begin_cmd(g_cmd);
-        for (int b = 0; b < 4 && s + b < nsteps; b++) {
-          int k = s + b;
-          int ti = (k >= nsteps - 4) ? (k & 1) : (k & 3);
-          record_warm(g_cmd, (float)(a0[a] + ti * dt_step), (uint32_t)(k * 17u + a * 31u));
-        }
-        vk_submit_wait(g_cmd, g_fence);
-      }
-      nrc_save_act_snapshot(a);
-    }
-    g_nrc.active_snap_act = -1;
-    g_prev_act = -1; g_prev_time = -10.0f;
-#ifdef HALOCLINE_DEV
-    g_nrc.warm_sec = now_sec() - tw0;
-    fprintf(stderr, "NRC Pre-Warm: 7 per-act snapshots (28/16 steps) in %.2f s | Snapshot VRAM %.2f MiB\n",
-            g_nrc.warm_sec, g_nrc.snap_vram_mb);
-#endif
-  }
-#endif
-  draw_loading(0.95f);
-
   int do_probe = !g_headless;
 #ifdef HALOCLINE_DEV
+  double tw0 = now_sec();
   for (int a = 0; a < N_ACTS; a++) g_act_scale[a] = 1.0f;
   if (dev_fixed_scale > 0.0f) {
     for (int a = 0; a < N_ACTS; a++) g_act_scale[a] = dev_fixed_scale;
     do_probe = 0;
   }
 #endif
-  if (do_probe) {
-    static const uint8_t probe_s[N_ACTS][2] = {
-      { 12, 24 }, { 36, 50 }, { 68, 82 }, { 96, 112 }, { 126, 138 }, { 148, 162 }, { 171, 176 }
-    };
-    for (int a = 0; a < N_ACTS; a++) {
-      double worst = 0.0;
+  static const uint8_t a0[N_ACTS] = { 2, 31, 61, 91, 121, 144, 169 };
+  for (int a = 0; a < N_ACTS; a++) {
+    int dt_step = (a == 6) ? 2 : (a == 4 ? 6 : 7);
+#if HALOCLINE_USE_NRC
+    if (g_nrc.enabled) {
+      nrc_reset_to_init();
+      int nsteps = (a == 6) ? 32 : 56;
+      for (int s = 0; s < nsteps; s += 8) {
+        vk_begin_cmd();
+        for (int b = 0; b < 8; b++) {
+          int k = s + b;
+          int ti = (k >= nsteps - 4) ? (k & 1) : (k & 3);
+          record_warm((float)(a0[a] + ti * dt_step), (uint32_t)(k * 17u + a * 31u));
+        }
+        vk_submit_wait();
+      }
+      nrc_save_act_snapshot(a);
+    }
+#endif
+    if (do_probe) {
+      float worst = 0.0f;
       for (int s = 0; s < 2; s++) {
-        render_offline_frame((float)probe_s[a][s], 1, 0);
+        render_offline_frame((float)(a0[a] + (1 + 2 * s) * dt_step), 1, 1);
         if (g_gpu_ms > worst) worst = g_gpu_ms;
       }
-      float sc = (worst > 0.5) ? sqrtf(12.8f / (float)worst) : 1.25f;
+      float sc = (worst > 0.5f) ? sqrtf(13.8f / worst) : 1.0f;
       sc = floorf(sc * 8.0f) * 0.125f;
-      g_act_scale[a] = sc < 0.75f ? 0.75f : (sc > 1.75f ? 1.75f : sc);
+      g_act_scale[a] = sc < 0.75f ? 0.75f : (sc > 1.25f ? 1.25f : sc);
     }
-    resize_targets(g_act_scale[0]);
   }
+#if HALOCLINE_USE_NRC
+  if (g_nrc.enabled) {
+    g_nrc.active_snap_act = -1;
 #ifdef HALOCLINE_DEV
-  else if (dev_fixed_scale > 0.0f) resize_targets(dev_fixed_scale);
+    g_nrc.warm_sec = now_sec() - tw0;
+    fprintf(stderr, "NRC Pre-Warm: 7 per-act snapshots (56/32 steps) in %.2f s | Snapshot VRAM %.2f MiB\n",
+            g_nrc.warm_sec, g_nrc.snap_vram_mb);
+#endif
+  }
+#endif
+  g_prev_act = -1; g_prev_time = -10.0f;
+  if (do_probe && g_act_scale[0] != 1.0f) resize_targets(g_act_scale[0]);
+#ifdef HALOCLINE_DEV
+  else if (!do_probe && dev_fixed_scale > 0.0f) resize_targets(dev_fixed_scale);
   fprintf(stderr, "HALOCLINE preloaded in %.2f s on %s (NRC %s, MAT %ux%u, CAUST %ux%u)\n",
           now_sec() - t0, g_gpup.deviceName, g_nrc.enabled ? "ON (Tensor Core)" : "OFF",
           MAT_SZ, MAT_SZ, CAUST_SZ, CAUST_SZ);
@@ -1174,12 +1161,12 @@ static void preload_all(void) {
 
 #ifdef HALOCLINE_DEV
 static void readback_img_to_staging(VkImage img) {
-  VkCommandBuffer c = vk_oneshot_begin();
-  img_bar1(c, img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+  vk_begin_cmd();
+  img_bar1(img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
   VkBufferImageCopy cp = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { (uint32_t)g_W, (uint32_t)g_H, 1 } };
-  vkCmdCopyImageToBuffer(c, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_staging.b, 1, &cp);
-  img_bar1(c, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
-  vk_oneshot_end(c);
+  vkCmdCopyImageToBuffer(g_cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_staging.b, 1, &cp);
+  img_bar1(img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+  vk_submit_wait();
 }
 
 static void readback_final8(uint8_t *rgb) {
@@ -1314,9 +1301,9 @@ static int run_dev_headless(void) {
       memset(acc, 0, npix * 3 * sizeof(float));
       for (int s = 0; s < dev_exp_spp; s++) {
         g_hcur ^= 1;
-        vk_begin_cmd(g_cmd);
-        record_frame(g_cmd, t, 1, s, dev_exp_spp, s == 0, s == 0);
-        vk_submit_wait(g_cmd, g_fence);
+        vk_begin_cmd();
+        record_frame(t, 1, s, dev_exp_spp, s == 0, s == 0);
+        vk_submit_wait();
         readback_final16_accum(acc);
         g_frame_idx++;
       }
@@ -1364,7 +1351,7 @@ int main(int argc, char **argv) {
 
   audio_start(t_from);
   int cur_act = -1;
-  double ema_ms = 10.0;
+  float ema_ms = 10.0f;
 
   while (!g_quit) {
 #ifdef HALOCLINE_DEV
@@ -1374,7 +1361,7 @@ int main(int argc, char **argv) {
     platform_poll(0);
 #endif
     if (g_quit) break;
-    if (g_resized) { g_resized = 0; make_swapchain(); resize_targets(g_cur_scale); }
+    if (g_resized) { g_resized = 0; make_swapchain(); }
     double t = audio_time();
 #ifdef HALOCLINE_DEV
     if (seek_d != 0.0) {
@@ -1398,22 +1385,15 @@ int main(int argc, char **argv) {
 
     uint32_t sc_idx = 0;
     if (vkAcquireNextImageKHR(g_dev, g_swc, ~0ull, g_sem_acq, 0, &sc_idx) == VK_ERROR_OUT_OF_DATE_KHR) {
-      make_swapchain(); resize_targets(g_cur_scale); continue;
+      make_swapchain(); continue;
     }
 
     g_hcur ^= 1;
-    vk_begin_cmd(g_cmd);
-    record_frame(g_cmd, (float)t, 0, 0, 1, 0, 1);
+    vk_begin_cmd();
+    record_frame((float)t, 0, 0, 1, 0, 1);
 
-    img_bar1(g_cmd, g_final_img.i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    img_bar1(g_cmd, g_sci[sc_idx], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkImageBlit bl = {
-      { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { { 0, 0, 0 }, { g_W, g_H, 1 } },
-      { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { { 0, 0, 0 }, { g_W, g_H, 1 } }
-    };
-    vkCmdBlitImage(g_cmd, g_final_img.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_sci[sc_idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
-    img_bar1(g_cmd, g_final_img.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
-    img_bar1(g_cmd, g_sci[sc_idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    vk_blit(g_final_img.i, 0, g_W, g_H, g_sci[sc_idx], 0, g_W, g_H, 1,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     VCK(vkEndCommandBuffer(g_cmd));
 
     VCK(vkResetFences(g_dev, 1, &g_fence));
@@ -1425,15 +1405,15 @@ int main(int argc, char **argv) {
     VCK(vkWaitForFences(g_dev, 1, &g_fence, 1, ~0ull));
 
     g_gpu_ms = read_gpu_ms();
-    ema_ms = ema_ms * 0.92 + g_gpu_ms * 0.08;
-    if (ema_ms > 15.2 && g_cur_scale > 0.625f
+    ema_ms = ema_ms * 0.92f + g_gpu_ms * 0.08f;
+    if (ema_ms > 15.2f && g_cur_scale > 0.625f
 #ifdef HALOCLINE_DEV
         && dev_fixed_scale <= 0.0f
 #endif
     ) {
       g_act_scale[a] = g_cur_scale - 0.125f;
       resize_targets(g_act_scale[a]);
-      ema_ms = 11.0;
+      ema_ms = 11.0f;
     }
 
     g_prev_time = (float)t;

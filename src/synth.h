@@ -18,7 +18,7 @@
 #else
 static inline double omp_get_wtime(void) { return 0.0; }
 #endif
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__)
+#if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__)) && defined(__SSE_MATH__)
 #include <xmmintrin.h>
 #include <pmmintrin.h>
 static inline void hl_ftz(void) { _mm_setcsr(_mm_getcsr() | 0x8040u); }
@@ -74,14 +74,11 @@ HL_FN float hl_gco(float f) { float a = HL_PI * hl_clampf(f, 5.f, 21000.f) * HL_
 
 static float HL_WT[WT_OCT][WT_N];
 HL_FN int hl_wt_oct(float f) { int o = 0; while (o < WT_OCT - 1 && f > 42.f * (1 << o)) o++; return o; }
-HL_FN float hl_wt(int o, float ph) {
-  float p = (ph + 1.f) * (float)WT_N; int i = (int)p; float fr = p - (float)i;
-  return HL_WT[o][i & WT_M] * (1.f - fr) + HL_WT[o][(i + 1) & WT_M] * fr;
-}
 HL_FN float hl_dread(const float *b, int t, int mask, float d) {
   int di = (int)d; float fr = d - (float)di;
   return b[(t - di) & mask] * (1.f - fr) + b[(t - di - 1) & mask] * fr;
 }
+HL_FN float hl_wt(int o, float ph) { return hl_dread(HL_WT[o], 0, WT_M, (2.f - ph) * WT_N); }
 
 typedef struct { float ic1, ic2; } HlSvf;
 HL_FN float hl_svf(HlSvf *s, float v0, float g, float k, int m) {
@@ -157,8 +154,8 @@ static const uint8_t HL_FRM[8][3] = {
   {42,70,98},{64,90,130},{90,130,165},{126,164,178}       /* 4=CB, 5=CEL, 6..7=Didg */
 };
 
-HL_FN void hl_v_osc(const HlEv *e, const HlTrack *T, float *L, float *R, int n) {
-  const HlP *p = &T->cfg.p; uint32_t rs = e->seed; int fl = p->vs & 15, st = fl & 1, is_fm = fl & 2, is_frm = fl & 4, wm = p->a[9];
+HL_FN void hl_v_osc(const HlEv *e, float *L, int n) {
+  const HlTrack *T = &HL_TR[e->tr]; const HlP *p = &T->cfg.p; uint32_t rs = e->seed; int fl = p->vs & 15, st = fl & 1, is_fm = fl & 2, is_frm = fl & 4, wm = p->a[9];
   int dsub = (wm >= 100 && wm < 200), r0 = p->a[8];
   float att = hl_tm(p->a[0]), dec = hl_tm(p->a[1]), sus = p->a[2] * 0.01f, rel = hl_tm(p->a[3]), glt = hl_tm(p->a[4]);
   float cut0 = hl_hz(p->a[5]), k1 = p->a[6] * 0.01f, pw = wm < 100 ? wm * 0.01f : 0.f;
@@ -207,7 +204,7 @@ HL_FN void hl_v_osc(const HlEv *e, const HlTrack *T, float *L, float *R, int n) 
         }
         x[c] = y * e0;
       }
-      L[i0 + j] += x[0]; R[i0 + j] += st ? x[1] : x[0];
+      L[i0 + j] += x[0]; L[n + i0 + j] += st ? x[1] : x[0];
     }
   }
 }
@@ -215,8 +212,8 @@ HL_FN void hl_v_osc(const HlEv *e, const HlTrack *T, float *L, float *R, int n) 
 /* ENGINE 1: Waveguide Jawari Sitar/Oud (sub=0) + 4-Mode Phase-Accum Resonator Bowl/Glass/Tabla (sub=1..3) */
 static const uint8_t HL_MRAT[3][4] = {{16,43,80,128},{16,37,68,106},{16,32,48,64}};
 
-HL_FN void hl_v_modal(const HlEv *e, const HlTrack *T, float *L, float *R, int n) {
-  const HlP *p = &T->cfg.p; uint32_t rs = e->seed; int sub = p->vs & 15;
+HL_FN void hl_v_modal(const HlEv *e, float *L, int n) {
+  const HlP *p = &HL_TR[e->tr].cfg.p; uint32_t rs = e->seed; int sub = p->vs & 15;
   float f0 = hl_clampf(hl_mtof(e->pp[0]), 40.f, 4000.f);
   if (sub == 0) {
     enum { SZ = 2048, MK = SZ - 1 };
@@ -232,7 +229,7 @@ HL_FN void hl_v_modal(const HlEv *e, const HlTrack *T, float *L, float *R, int n
       if (buzz) { float th = 0.25f * (1.f - buzz) * e->vel; if (x < -th) x = -th + (x + th) * 0.15f; }
       buf[i & MK] = x;
       float o = (x * (1.f - bg) + hl_svf(&bs, x, bg2, 0.15f, 1) * bg) * 2.f;
-      L[i] += o; R[i] += o;
+      L[i] += o; L[n + i] += o;
     }
     return;
   }
@@ -251,14 +248,14 @@ HL_FN void hl_v_modal(const HlEv *e, const HlTrack *T, float *L, float *R, int n
     for (int k = 0; k < 4; k++) {
       ph[k] += df[k] * sc; ph[k] -= (int)ph[k]; ev[k] *= dm[k];
       float x = hl_sin(ph[k]) * (ev[k] * atk + be) * amp[k], s = (k & 1 ? wid : -wid);
-      L[i] += x * (1.f - s); R[i] += x * (1.f + s);
+      L[i] += x * (1.f - s); L[n + i] += x * (1.f + s);
     }
   }
 }
 
 /* ENGINE 2: Unified Kick/Bubbles(0), Rim(1), Hat/Shaker(2), Riser/Swell/Impact(3..5) */
-HL_FN void hl_v_perc(const HlEv *e, const HlTrack *T, float *L, float *R, int n) {
-  const HlP *p = &T->cfg.p; uint32_t rs = e->seed; int sub = p->vs & 15, bub = (sub == 0 && p->a[1] == 255);
+HL_FN void hl_v_perc(const HlEv *e, float *L, int n) {
+  const HlP *p = &HL_TR[e->tr].cfg.p; uint32_t rs = e->seed; int sub = p->vs & 15, bub = (sub == 0 && p->a[1] == 255);
   float f0 = (sub == 0 && e->pp[0] > 0.f) ? hl_mtof(e->pp[0]) : hl_hz(p->a[0]), f1 = hl_hz(p->a[1]);
   float dec = hl_tm(p->a[2]) + 0.001f, t1 = hl_tm(p->a[3]) + 0.001f, len = fmaxf(e->len, 0.05f);
   float drv = p->a[7] ? p->a[7] * 0.01f : 1.f, nd = 1.f / hl_ftanh(drv), w = sub ? p->a[8] * 0.01f : 0.f;
@@ -269,7 +266,7 @@ HL_FN void hl_v_perc(const HlEv *e, const HlTrack *T, float *L, float *R, int n)
   HlSvf sv[2][2]; memset(sv, 0, sizeof sv);
 
   for (int i = 0; i < n; i++) {
-    float t = i * HL_ISR, u = hl_clampf(t / len, 0.f, 1.f), n0 = hl_rnd(&rs), n1 = hl_rnd(&rs), env = expf(-t / dec), body = 0.f;
+    float t = i * HL_ISR, u = hl_clampf(t / len, 0.f, 1.f), n0 = hl_rnd(&rs), n1 = hl_rnd(&rs), env = expf(-t / dec), atk = fminf(1.f, t * 400.f), body = 0.f;
     if (sub >= 3 && (i & 15) == 0) {
       gb = hl_gco(sub == 5 ? f0 + (f1 - f0) * expf(-t / (dec * 0.3f)) : f0 + (f1 - f0) * u * u);
       lv = sub == 3 ? u * u * (t < len ? 1.f : expf(-(t - len) * 20.f)) : sub == 4 ? (t < len ? u * u * u : expf(-(t - len) * 80.f)) : env;
@@ -280,50 +277,50 @@ HL_FN void hl_v_perc(const HlEv *e, const HlTrack *T, float *L, float *R, int n)
       ph += f * HL_ISR; ph -= (int)ph; int o = (sub == 2 || sub == 3) ? hl_wt_oct(f) : 0;
       body = sub == 2 ? (hl_wt(o, ph) - hl_wt(o, ph - 0.35f)) * p->a[5] * 0.01f
            : sub == 3 ? hl_wt(o, ph) * 0.25f * lv
-           : hl_sin(ph) * (bub ? env * fminf(1.f, t * 400.f) : sub == 0 ? env : sub == 1 ? expf(-t / t1) * 0.8f : expf(-t / (dec * 0.7f)) * 0.95f);
+           : hl_sin(ph) * (bub ? env * atk : sub == 0 ? env : sub == 1 ? expf(-t / t1) * 0.8f : expf(-t / (dec * 0.7f)) * 0.95f);
       if (sub == 0 && !bub) body = hl_ftanh(body * drv) * nd + p->a[9] * 0.01f * (n0 - np) * expf(-t * 800.f);
       np = n0;
     }
-    if (sub == 0) { L[i] += body * e->vel * gl; R[i] += body * e->vel * gr; }
+    if (sub == 0) { L[i] += body * e->vel * gl; L[n + i] += body * e->vel * gr; }
     else {
-      float nzg = sub == 2 ? p->a[4] * 0.01f : 1.f, ne = sub == 2 ? env * fminf(1.f, t * 400.f) * 3.8f : sub == 1 ? env * 0.8f : lv;
+      float nzg = sub == 2 ? p->a[4] * 0.01f : 1.f, ne = sub == 2 ? env * atk * 3.8f : sub == 1 ? env * 0.8f : lv;
       for (int c = 0; c < 2; c++) {
         float y = hl_svf(&sv[c][0], (sub == 2 ? body : 0.f) + nzg * (n0 + (c ? -w : w) * n1), gb, sub >= 3 ? 0.4f : 0.8f, sub == 4 ? 0 : 1);
         if (gh) y = hl_svf(&sv[c][1], y, gh, 1.3f, 2);
         y = y * ne + (sub == 2 ? 0.f : body);
         if (sub == 1) y = hl_ftanh(y * drv) * nd;
-        (c ? R : L)[i] += y * e->vel;
+        L[c * n + i] += y * e->vel;
       }
     }
   }
 }
 
 /* ---------------------------------------------------------------- 4. In-Place Spatial FX & Master Bus */
-static void hl_fdn8(float *L, float *R, int n) {
+static void hl_fdn8(float *L, int n) {
   enum { FN = 8, BS = 8192, BM = BS - 1 };
   static const uint16_t DL[FN] = {1175, 1410, 1697, 2026, 2407, 2894, 3433, 4112};
   float *buf = (float *)calloc((size_t)FN * BS, 4), g[FN], lp[FN] = {0}, hp[2] = {0, 0};
   for (int i = 0; i < FN; i++) g[i] = expf(-4.3e-5f * DL[i]);
   for (int t = 0; t < n; t++) {
-    float x[2] = {L[t], R[t]}, y[FN], sum = 0.f, o[2] = {0, 0}, lfo = 4.5f * hl_sin(0.25f * t * HL_ISR);
+    float x[2] = {L[t], L[n + t]}, y[FN], sum = 0.f, o[2] = {0, 0}, lfo = 4.5f * hl_sin(0.25f * t * HL_ISR);
     for (int i = 0; i < FN; i++) {
       lp[i] += (hl_dread(buf + (size_t)i * BS, t, BM, (float)DL[i] + ((i & 1) ? lfo : -lfo)) - lp[i]) * 0.5625f;
       y[i] = lp[i] * g[i]; sum += y[i];
     }
     sum *= 0.25f;
     for (int i = 0; i < FN; i++) {
-      buf[(size_t)i * BS + (t & BM)] = y[i] - sum + x[i & 1] * ((i & 2) ? 0.55f : -0.55f);
-      o[0] += y[i] * ((i & 1) ? 1.f : -1.f); o[1] += y[i] * ((i & 2) ? 1.f : -1.f);
+      float xi = x[i & 1] * 0.55f;
+      buf[(size_t)i * BS + (t & BM)] = y[i] - sum + ((i & 2) ? xi : -xi);
+      o[0] += (i & 1) ? y[i] : -y[i]; o[1] += (i & 2) ? y[i] : -y[i];
     }
-    for (int s = 0; s < 2; s++) { float v = o[s] * 0.35f; hp[s] += (v - hp[s]) * 0.025f; o[s] = v - hp[s]; }
-    L[t] = o[0]; R[t] = o[1];
+    for (int s = 0; s < 2; s++) { float v = o[s] * 0.35f; hp[s] += (v - hp[s]) * 0.025f; L[s * n + t] = v - hp[s]; }
   }
 #ifndef HALOCLINE_SHIP
   free(buf);
 #endif
 }
 
-static void hl_delayfx(float *L, float *R, int n) {
+static void hl_delayfx(float *L, int n) {
   enum { DS = 32768, DM = DS - 1, D = 16875 };
   float *b = (float *)calloc(2 * DS, 4), la[2] = {0, 0}, ha[2] = {0, 0};
   for (int t = 0; t < n; t++) {
@@ -333,40 +330,41 @@ static void hl_delayfx(float *L, float *R, int n) {
       la[c] += (y[c] - la[c]) * 0.45f; ha[c] += (la[c] - ha[c]) * 0.04f;
       f[c] = hl_ftanh((la[c] - ha[c]) * 1.5f) * 0.7f;
     }
-    b[t & DM] = 0.5f * (L[t] + R[t]) + 0.5f * f[1]; b[DS + (t & DM)] = 0.5f * f[0];
-    L[t] = y[0]; R[t] = y[1];
+    b[t & DM] = 0.5f * (L[t] + L[n + t]) + 0.5f * f[1]; b[DS + (t & DM)] = 0.5f * f[0];
+    L[t] = y[0]; L[n + t] = y[1];
   }
 #ifndef HALOCLINE_SHIP
   free(b);
 #endif
 }
 
-static void hl_master_dyn(float *L, float *R, int n, float gain, float ceil_lin) {
-  float env = 1.f, pwr = 0.f, hp[2] = {0, 0}, *ch[2] = {L, R}, *g = (float *)malloc((size_t)n * 4);
+static void hl_master_dyn(float *L, int n, float gain, float ceil_lin) {
+  float env = 1.f, pwr = 0.f, hp[2] = {0, 0}, *g = (float *)malloc((size_t)n * 4);
   for (int i = 0; i < n; i++) {
     float s2 = 0.f;
-    for (int c = 0; c < 2; c++) { float u = ch[c][i] * gain; ch[c][i] = u; hp[c] += (u - hp[c]) * 0.01f; float v = u - hp[c]; s2 += v * v; }
+    for (int c = 0; c < 2; c++) { float *p = L + c * n + i, u = *p * gain; *p = u; hp[c] += (u - hp[c]) * 0.01f; float v = u - hp[c]; s2 += v * v; }
     pwr = 0.996f * pwr + 0.004f * 0.5f * s2;
     float rms = sqrtf(pwr + 1e-12f), tg = rms > 0.16f ? sqrtf(0.16f / rms) : 1.f;
     float a = tg < env ? 0.999f : 0.9999f; env = a * env + (1.f - a) * tg;
     for (int c = 0; c < 2; c++) {
-      float x = ch[c][i] * env, ax = fabsf(x);
+      float x = L[c * n + i] * env, ax = fabsf(x);
       if (ax > 0.6f) { float y = 0.6f + 0.4f * hl_ftanh((ax - 0.6f) * 2.5f); x = x < 0.f ? -y : y; }
-      ch[c][i] = x;
+      L[c * n + i] = x;
     }
   }
   for (int i = 0; i < n; i++) {
     float pk = 0.f;
     for (int c = 0; c < 2; c++) {
-      pk = fmaxf(pk, fabsf(ch[c][i]));
-      if (i >= 2 && i + 1 < n) pk = fmaxf(pk, fabsf(0.5625f * (ch[c][i] + ch[c][i - 1]) - 0.0625f * (ch[c][i + 1] + ch[c][i - 2])));
+      float *p = L + c * n + i;
+      pk = fmaxf(pk, fabsf(*p));
+      if (i >= 2 && i + 1 < n) pk = fmaxf(pk, fabsf(0.5625f * (p[0] + p[-1]) - 0.0625f * (p[1] + p[-2])));
     }
     g[i] = pk > ceil_lin ? ceil_lin / pk : 1.f;
   }
   for (int i = n - 2; i >= 0; i--) g[i] = fminf(g[i], g[i + 1] + 0.006944f);
   for (int i = 0; i < n; i++) {
     if (i) g[i] = fminf(g[i], g[i - 1] + 0.0001894f);
-    L[i] *= g[i]; R[i] *= g[i];
+    L[i] *= g[i]; L[n + i] *= g[i];
   }
 #ifndef HALOCLINE_SHIP
   free(g);
@@ -452,82 +450,100 @@ static void synth_render_all(void (*score_fn)(void)) {
       for (int h = 1; h <= (512 >> o); h++) s += hl_sin((float)i * h * (1.f / WT_N)) * (0.64f / h);
       HL_WT[o][i] = s;
     }
+#ifndef HALOCLINE_SHIP
   NTR = HL_NEV = 0;
   memset(HL_TR, 0, sizeof HL_TR); memset(&HL_MVOL, 0, sizeof HL_MVOL); memset(audio_sync, 0, sizeof audio_sync);
+#endif
   score_fn();
 
-  /* 1. Direct-to-Bus Parallel Event Synthesis */
-  float *bus = (float *)calloc((size_t)HL_NS * 6, 4), *B[6];
-  for (int k = 0; k < 6; k++) B[k] = bus + (size_t)k * HL_NS;
-  int hop = HL_SR / SYNC_HZ;
+  /* 1. Direct-to-Bus Parallel Event Synthesis (lock-free work-stealing + spinlock; zero GOMP_loop/critical symbols!) */
+  float *bus = (float *)calloc((size_t)HL_NS * 6, 4);
+  int hop = HL_SR / SYNC_HZ, ev_next = 0;
 #ifndef HALOCLINE_SHIP
   tA = omp_get_wtime();
 #endif
 #ifdef _OPENMP
-  #pragma omp parallel for schedule(dynamic, 4)
+  volatile int ev_lock = 0;
+  #pragma omp parallel
 #endif
-  for (int j = 0; j < HL_NEV; j++) {
+  {
     hl_ftz();
-    const HlEv *e = &HL_EV[j]; const HlTrack *T = &HL_TR[e->tr]; const HlTrCfg *C = &T->cfg;
-    int n = (int)((e->len + C->tail4 * 0.25f) * HL_SR) + 1, s0 = (int)(e->t * HL_SR);
-    if (s0 >= HL_NS || n <= 0) continue;
-    if (s0 + n > HL_NS) n = HL_NS - s0;
-    float *b = (float *)calloc((size_t)2 * n, 4);
-    int eng = C->p.vs >> 4;
-    if (eng == HL_V_OSC) hl_v_osc(e, T, b, b + n, n);
-    else if (eng == HL_V_MODAL) hl_v_modal(e, T, b, b + n, n);
-    else hl_v_perc(e, T, b, b + n, n);
-    float gn = dbl(C->gain4 * 0.25f), pn = C->pan * 0.01f, pl = pn < 0 ? 1.f : 1.f - pn, pr = pn > 0 ? 1.f : 1.f + pn;
-    float fs = hl_cv(&T->c[HL_FXS], e->t, 1.f), g3[3] = {1.f, C->rev * 0.01f * fs, C->dly * 0.01f * fs}, vg = gn;
+    float *b = 0; int bcap = 0;
+    for (;;) {
 #ifdef _OPENMP
-    #pragma omp critical
+      int j = __sync_fetch_and_add(&ev_next, 1);
+#else
+      int j = ev_next++;
 #endif
-    for (int i = 0; i < n; i++) {
-      if ((i & 63) == 0) vg = gn * dbl(hl_cv(&T->c[HL_VOL], (s0 + i) * HL_ISR, 0.f));
-      int idx = s0 + i; float s[2] = {b[i] * vg * pl, b[n + i] * vg * pr};
-      for (int k = 0; k < 6; k++) B[k][idx] += s[k & 1] * g3[k >> 1];
-      audio_sync[C->sch][idx / hop] += 0.5f * (s[0] * s[0] + s[1] * s[1]);
+      if (j >= HL_NEV) break;
+      const HlEv *e = &HL_EV[j]; const HlTrack *T = &HL_TR[e->tr]; const HlTrCfg *C = &T->cfg;
+      int n = (int)((e->len + C->tail4 * 0.25f) * HL_SR) + 1, s0 = (int)(e->t * HL_SR);
+      if (s0 >= HL_NS || n <= 0) continue;
+      if (s0 + n > HL_NS) n = HL_NS - s0;
+      if (n > bcap) b = (float *)realloc(b, (size_t)2 * (size_t)(bcap = n) * 4);
+      memset(b, 0, (size_t)2 * (size_t)n * 4);
+      int eng = C->p.vs >> 4;
+      if (eng == HL_V_OSC) hl_v_osc(e, b, n);
+      else if (eng == HL_V_MODAL) hl_v_modal(e, b, n);
+      else hl_v_perc(e, b, n);
+      float gn = dbl(C->gain4 * 0.25f), pn = C->pan * 0.01f, pl = pn < 0 ? 1.f : 1.f - pn, pr = pn > 0 ? 1.f : 1.f + pn;
+      float fs = hl_cv(&T->c[HL_FXS], e->t, 1.f), g3[3] = {1.f, C->rev * 0.01f * fs, C->dly * 0.01f * fs}, vg = gn;
+#ifdef _OPENMP
+      while (__sync_lock_test_and_set(&ev_lock, 1)) {}
+#endif
+      for (int i = 0; i < n; i++) {
+        if ((i & 63) == 0) vg = gn * dbl(hl_cv(&T->c[HL_VOL], (s0 + i) * HL_ISR, 0.f));
+        int idx = s0 + i; float s[2] = {b[i] * vg * pl, b[n + i] * vg * pr};
+        for (int k = 0; k < 6; k++) bus[(size_t)k * HL_NS + idx] += s[k & 1] * g3[k >> 1];
+        audio_sync[C->sch][idx / hop] += 0.5f * (s[0] * s[0] + s[1] * s[1]);
 #ifndef HALOCLINE_SHIP
-      tr_pk[e->tr] = fmaxf(tr_pk[e->tr], fmaxf(fabsf(s[0]), fabsf(s[1]))); tr_sm[e->tr] += (double)s[0] * s[0] + (double)s[1] * s[1];
+        tr_pk[e->tr] = fmaxf(tr_pk[e->tr], fmaxf(fabsf(s[0]), fabsf(s[1]))); tr_sm[e->tr] += (double)s[0] * s[0] + (double)s[1] * s[1];
+#endif
+      }
+#ifdef _OPENMP
+      __sync_lock_release(&ev_lock);
 #endif
     }
+#ifndef HALOCLINE_SHIP
     free(b);
+#endif
   }
 #ifndef HALOCLINE_SHIP
   for (int t = 0; t < NTR; t++) { HL_TRPK[t] = 20.f * log10f(tr_pk[t] + 1e-9f); HL_TRRMS[t] = (float)(10.0 * log10(tr_sm[t] / (2.0 * HL_NS) + 1e-12)); }
   HL_TM[0] = omp_get_wtime() - tA; HL_TM[1] = 0.0; tA = omp_get_wtime();
   free(HL_EV);
-#endif
   HL_EV = 0; HL_NEV = HL_CEV = 0;
+#endif
 
   /* 2. In-Place Tape Dub Delay -> Cathedral FDN8 */
-  hl_delayfx(B[4], B[5], HL_NS);
-  for (int i = 0; i < HL_NS * 2; i++) B[2][i] += B[4][i] * 0.25f;
-  hl_fdn8(B[2], B[3], HL_NS);
+  hl_delayfx(bus + (size_t)4 * HL_NS, HL_NS);
+  for (int i = 0; i < HL_NS * 2; i++) bus[(size_t)2 * HL_NS + i] += bus[(size_t)4 * HL_NS + i] * 0.25f;
+  hl_fdn8(bus + (size_t)2 * HL_NS, HL_NS);
 #ifndef HALOCLINE_SHIP
   HL_TM[2] = omp_get_wtime() - tA; tA = omp_get_wtime();
 #endif
 
-  /* 3. Master Bus Sum (In-Place in B[0..1]) + M/S Mono <145 Hz + Studio Mastering EQ */
+  /* 3. Master Bus Sum (In-Place in bus[0..2*HL_NS]) + M/S Mono <145 Hz + Studio Mastering EQ */
   {
     static const float EQ[6] = {165.f, 750.f, 7500.f, 0.22f, -0.18f, -0.22f};
     HlSvf sh = {0, 0}, eq[2][3]; memset(eq, 0, sizeof eq);
     float gsh = hl_gco(145.f), geq[3], dc[2] = {0, 0};
     for (int e = 0; e < 3; e++) geq[e] = hl_gco(EQ[e]);
     for (int i = 0; i < HL_NS; i++) {
-      float l = B[0][i] + B[2][i] + B[4][i], r = B[1][i] + B[3][i] + B[5][i];
+      float l = bus[i] + bus[(size_t)2 * HL_NS + i] + bus[(size_t)4 * HL_NS + i];
+      float r = bus[HL_NS + i] + bus[(size_t)3 * HL_NS + i] + bus[(size_t)5 * HL_NS + i];
       float m = 0.5f * (l + r), s = hl_svf(&sh, 0.5f * (l - r), gsh, 1.414f, 2), x[2] = {m + s, m - s};
       for (int c = 0; c < 2; c++) {
         dc[c] += (x[c] - dc[c]) * 0.003f; float y = x[c] - dc[c];
         for (int e = 0; e < 3; e++) y += EQ[3 + e] * hl_svf(&eq[c][e], y, geq[e], 1.414f, e);
-        B[c][i] = y;
+        bus[(size_t)c * HL_NS + i] = y;
       }
     }
   }
 #ifndef HALOCLINE_SHIP
   {
     double e0 = 0.0, e1 = 0.0, e2 = 0.0;
-    for (int i = 0; i < HL_NS * 2; i++) { e0 += (double)B[0][i] * B[0][i]; e1 += (double)B[2][i] * B[2][i]; e2 += (double)B[4][i] * B[4][i]; }
+    for (int i = 0; i < HL_NS * 2; i++) { e0 += (double)bus[i] * bus[i]; e1 += (double)bus[(size_t)2 * HL_NS + i] * bus[(size_t)2 * HL_NS + i]; e2 += (double)bus[(size_t)4 * HL_NS + i] * bus[(size_t)4 * HL_NS + i]; }
     HL_FXDB[0] = (float)(10.0 * log10(e0 / (2.0 * HL_NS) + 1e-12)); HL_FXDB[1] = (float)(10.0 * log10(e1 / (2.0 * HL_NS) + 1e-12)); HL_FXDB[2] = (float)(10.0 * log10(e2 / (2.0 * HL_NS) + 1e-12));
   }
 #endif
@@ -538,26 +554,24 @@ static void synth_render_all(void (*score_fn)(void)) {
 #else
   {
     int a = 90 * HL_SR, b = 120 * HL_SR, a2 = a - 3 * HL_SR, nn = b - a2;
-    float *tl = (float *)malloc((size_t)nn * 4), *tr = (float *)malloc((size_t)nn * 4);
-    float target = -9.8f, lu0 = hl_lufs(B[0] + a, B[1] + a, 0, b - a), slope = 1.f; G = target - lu0; float Gp = 0.f, lp = lu0;
+    float *tl = (float *)malloc((size_t)nn * 8), *tr = tl + nn;
+    float target = -9.8f, lu0 = hl_lufs(bus + a, bus + HL_NS + a, 0, b - a), slope = 1.f; G = target - lu0; float Gp = 0.f, lp = lu0;
     for (int it = 0; it < 8; it++) {
-      memcpy(tl, B[0] + a2, (size_t)nn * 4); memcpy(tr, B[1] + a2, (size_t)nn * 4);
-      hl_master_dyn(tl, tr, nn, dbl(G), ceil_lin); float lu = hl_lufs(tl, tr, a - a2, nn);
+      memcpy(tl, bus + a2, (size_t)nn * 4); memcpy(tr, bus + HL_NS + a2, (size_t)nn * 4);
+      hl_master_dyn(tl, nn, dbl(G), ceil_lin); float lu = hl_lufs(tl, tr, a - a2, nn);
       if (fabsf(lu - target) < 0.02f) break;
       if (it > 0 && fabsf(G - Gp) > 1e-3f) slope = hl_clampf((lu - lp) / (G - Gp), 0.15f, 1.5f);
       Gp = G; lp = lu; G += (target - lu) / slope; if (G > 36.f) G = 36.f;
     }
-    free(tl); free(tr); HL_MGAIN = G; (void)HL_SHIP_GAIN;
+    free(tl); HL_MGAIN = G; (void)HL_SHIP_GAIN;
   }
 #endif
-  hl_master_dyn(B[0], B[1], HL_NS, dbl(G), ceil_lin);
+  hl_master_dyn(bus, HL_NS, dbl(G), ceil_lin);
 
   /* 4. Master Volume Arc + 3.8s Fade + Sync[0..11] + TPDF S16LE Dither */
   audio_pcm16 = (short *)malloc((size_t)HL_NS * 2 * sizeof(short));
 #ifndef HALOCLINE_SHIP
   audio_pcmf = (float *)malloc((size_t)HL_NS * 2 * sizeof(float));
-#else
-  audio_pcmf = 0;
 #endif
   {
     enum { END_SIL = HL_NS - HL_SR / 2, FADE_N = 182400, FADE_ST = END_SIL - FADE_N };
@@ -567,7 +581,7 @@ static void synth_render_all(void (*score_fn)(void)) {
       for (int j = 0; j < hop; j++) {
         int i = s0 + j; if ((i & 31) == 0) mv = dbl(hl_cv(&HL_MVOL, i * HL_ISR, 0.f));
         float f = i >= END_SIL ? 0.f : mv * (i > FADE_ST ? 0.5f - 0.5f * hl_sin(0.5f * (float)(END_SIL - i) * (1.f / FADE_N) + 0.25f) : 1.f);
-        float ch[2] = {B[0][i] * f, B[1][i] * f}; sb += (0.5f * (ch[0] + ch[1]) - sb) * 0.015f;
+        float ch[2] = {bus[i] * f, bus[HL_NS + i] * f}; sb += (0.5f * (ch[0] + ch[1]) - sb) * 0.015f;
         psub += sb * sb; ptot += 0.5f * (ch[0] * ch[0] + ch[1] * ch[1]);
         for (int c = 0; c < 2; c++) {
 #ifndef HALOCLINE_SHIP

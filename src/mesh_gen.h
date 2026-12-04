@@ -1,6 +1,6 @@
-/* mesh_gen.h — 64K Ultra-Compact High-RAM Procedural Geometry Engine for HALOCLINE (r5).
- * 512^2/400^2 deterministic eroded terrains, 208^3 L3-SDFs, Level-2 Catmull-Clark Arctic Terns,
- * grounded Act 2 flora, silky downhill Act 3 lava, curved Act 4 roots, cleared Act 5 narwhals. */
+/* mesh_gen.h — 64K Ultra-Compact High-RAM Procedural Geometry Engine for HALOCLINE (r6).
+ * 768^2/640^2/576^2 deterministic eroded terrains, 272^3 L3-SDFs, Level-2 Catmull-Clark Arctic Terns,
+ * grounded Act 2 flora, silky downhill Act 3 lava + caldera rim, Naica crystals, cleared Act 5 narwhals. */
 #pragma once
 #include <math.h>
 #include <stdint.h>
@@ -51,6 +51,7 @@ enum {
   MESH_KELP3, MESH_REEF_SEAFAN1, MESH_DYN_NARWHAL1, MESH_DYN_NARWHAL2,
   MESH_SAND_BOULDER, MESH_REEF_COBBLE, MESH_REEF_RUBBLE, MESH_CENOTE_ROOTS,
   MESH_SEA_FAN1, MESH_GLASS_SPONGE1, MESH_DYN_BIRD1, MESH_DYN_BIRD2, MESH_DYN_BIRD3,
+  MESH_DYN_MANTA1, MESH_DYN_MANTA2,
   MESH_COUNT
 };
 
@@ -95,7 +96,7 @@ MG_NOINL float mg_smin(float a, float b, float k) { float h = mg_clamp(0.5f + 0.
 typedef struct { GeoVert *verts; uint32_t nv, cap_v, *idx, ni, cap_i; MeshRange ranges[MESH_COUNT]; StaticInst *insts; uint32_t ninst, cap_inst; } GeoData;
 static GeoData  g_geo;
 static float    g_vent_mouths[24][4];
-static uint32_t g_n_vents = 0, g_narwhal_rest_voff = 0, g_act2_phys_v_total = 0;
+static uint32_t g_narwhal_rest_voff = 0, g_act2_phys_v_total = 0;
 
 MG_NOINL void geo_grow(void **p, uint32_t *cap, uint32_t need, size_t esz) {
   if (need <= *cap) return;
@@ -115,10 +116,10 @@ MG_NOINL void geo_add_tri(uint32_t a, uint32_t b, uint32_t c) {
   geo_reserve_i(3u); g_geo.idx[g_geo.ni++] = a; g_geo.idx[g_geo.ni++] = b; g_geo.idx[g_geo.ni++] = c;
 }
 MG_NOINL void geo_grid(uint32_t st, int nx, int ny, int wrap, int flip) {
-  int stride = wrap ? nx : nx + 1; geo_reserve_i((uint32_t)(nx * ny * 6));
+  int stride = wrap ? nx : nx + 1;
   for (int iy = 0; iy < ny; iy++) for (int ix = 0; ix < nx; ix++) {
-    uint32_t a = st + (uint32_t)(iy * stride + ix), b = st + (uint32_t)(iy * stride + (wrap ? (ix + 1) % nx : ix + 1)), c = a + stride, d = b + stride;
-    if (!flip) { geo_add_tri(a, b, d); geo_add_tri(a, d, c); } else { geo_add_tri(a, d, b); geo_add_tri(a, c, d); }
+    uint32_t a = st + (uint32_t)(iy * stride + ix), b = a + 1u - (uint32_t)(wrap && ix + 1 == nx ? nx : 0), c = a + stride, d = b + stride;
+    geo_add_tri(a, flip ? d : b, flip ? b : d); geo_add_tri(a, flip ? c : d, flip ? d : c);
   }
 }
 MG_NOINL void geo_add_inst(uint32_t bid, float tx, float ty, float tz, float rx, float ry, float rz, float sx, float sy, uint32_t seed) {
@@ -128,7 +129,7 @@ MG_NOINL void geo_add_inst(uint32_t bid, float tx, float ty, float tz, float rx,
     { (cy * cz + syr * sxr * szr) * sx, (-cy * szr + syr * sxr * cz) * sy, (syr * cx) * sx, tx,
       (cx * szr) * sx, (cx * cz) * sy, (-sxr) * sx, ty,
       (-syr * cz + cy * sxr * szr) * sx, (syr * szr + cy * sxr * cz) * sy, (cy * cx) * sx, tz },
-    bid, (bid & 0xFFFu) | ((seed & 0xFFFu) << 12)
+    bid, bid | ((seed & 0xFFFu) << 12)
   };
 }
 MG_NOINL uint32_t geo_begin_mesh(int id) { g_geo.ranges[id].v_off = g_geo.nv; g_geo.ranges[id].i_off = g_geo.ni; return g_geo.nv; }
@@ -144,7 +145,7 @@ MG_NOINL void geo_end_mesh(int id, int mode) {
     GeoVert *a = &V[I[i]], *b = &V[I[i + 1u]], *c = &V[I[i + 2u]];
     float e1x = b->px - a->px, e1y = b->py - a->py, e1z = b->pz - a->pz, e2x = c->px - a->px, e2y = c->py - a->py, e2z = c->pz - a->pz;
     float nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-    a->nx += nx; a->ny += ny; a->nz += nz; b->nx += nx; b->ny += ny; b->nz += nz; c->nx += nx; c->ny += ny; c->nz += nz;
+    for (int k = 0; k < 3; k++) { GeoVert *v = &V[I[i + (uint32_t)k]]; v->nx += nx; v->ny += ny; v->nz += nz; }
   }
   for (uint32_t i = 0; i < r->v_cnt; i++) { float l = mg_len3(V[i].nx, V[i].ny, V[i].nz) + 1e-6f; V[i].nx /= l; V[i].ny /= l; V[i].nz /= l; }
 }
@@ -175,12 +176,13 @@ MG_NOINL float ice_ceiling_height(float x, float z) {
   return -0.35f - mg_smooth(4.4f, 8.6f, d) * (2.6f + mg_smooth(5, 24, d) * 15.0f + sc);
 }
 
-#define N_LAVA_TRIBS 9
+#define N_LAVA_TRIBS 12
 #define NV_TRIB      84
 static const int16_t g_ltrib[N_LAVA_TRIBS][7] = {
   { 1, 75,38,132,76,55, 4}, {-1,196,40,138,84,65,19}, { 1,278,41,140,88,60,31},
   {-1,358,42,140,90,68,46}, { 1,438,42,142,86,62, 9}, {-1,518,44,144,92,68,25},
-  { 1,598,44,146,90,64,41}, {-1,685,48,152,96,70,53}, { 1,775,52,156,98,68,14}
+  { 1,598,44,146,90,64,41}, {-1,685,48,152,96,70,53}, { 1,775,52,156,98,68,14},
+  {-1,885,55,195,110,70,22}, { 1,995,60,210,115,65,38}, {-1,1115,65,225,120,75,51}
 };
 static float g_tx[N_LAVA_TRIBS][NV_TRIB + 1], g_tz[N_LAVA_TRIBS][NV_TRIB + 1], g_thw[N_LAVA_TRIBS][NV_TRIB + 1], g_ty[N_LAVA_TRIBS][NV_TRIB + 1];
 
@@ -189,7 +191,7 @@ MG_NOINL float trib_nearest(float x, float z, float *ohw, float *oys, int clr) {
   for (int c = 0; c < N_LAVA_TRIBS; c++) {
     float z0 = g_ltrib[c][1] * 0.1f; if (z < z0 - 5.5f || z > z0 + g_ltrib[c][2] * 0.1f + 5.5f) continue;
     for (int s = 0; s < NV_TRIB; s += 3) {
-      int s2 = s + 3 > NV_TRIB ? NV_TRIB : s + 3;
+      int s2 = s + 3;
       float px = g_tx[c][s], pz = g_tz[c][s], vx = g_tx[c][s2] - px, vz = g_tz[c][s2] - pz;
       float t = mg_clamp(((x - px) * vx + (z - pz) * vz) / (vx * vx + vz * vz + 1e-6f), 0, 1);
       float hw = g_thw[c][s] + (g_thw[c][s2] - g_thw[c][s]) * t;
@@ -214,7 +216,9 @@ MG_NOINL float eval_terrain_h(int zone, float x, float z) {
   }
   if (zone == 2) {
     float rw = lava_river_w(z), ry = lava_river_y(z), bd = fmaxf(d - rw + 0.6f * fb * mg_smooth(rw, rw + 2, d), 0), bf = mg_clamp(bd / 28.0f, 0, 1);
-    return ry - 0.9f * (1.0f - mg_smooth(0, rw + 1.5f, d)) + 0.25f * bd + 16.0f * bf * sqrtf(bf) + (rg * 2.2f + fb * 2.5f) * mg_smooth(rw + 0.25f, rw + 5, d);
+    float cal = mg_smooth(80, 165, z) * (10.0f + 10.0f * rg) * mg_smooth(rw + 1.0f, rw + 10.0f, d)
+              + mg_smooth(130, 165, z) * (28.0f + 10.0f * rg) * (1.0f - 0.65f * mg_smooth(6, 36, d));
+    return ry - 0.9f * (1.0f - mg_smooth(0, rw + 1.5f, d)) + 0.25f * bd + 16.0f * bf * sqrtf(bf) + (rg * 2.2f + fb * 2.5f) * mg_smooth(rw + 0.25f, rw + 5, d) + cal;
   }
   if (zone == 3) {
     float a = atan2f(z, x), rr = 24.0f + 4.0f * sinf(a * 3.0f + 0.6f) + 2.0f * cosf(a * 5.0f);
@@ -268,9 +272,10 @@ MG_NOINL void build_eroded_terrain(const int16_t *tc) {
       float z = z0 + iz * dz, rx = lava_river_x(z), rw = lava_river_w(z), ry = lava_river_y(z);
       for (int ix = 0; ix <= N; ix++) {
         float x = x0 + ix * dx, dr = fabsf(x - rx), y = H[iz * G + ix];
-        if (dr < rw + 4.5f) {
+        if (dr < rw + 4.5f && z < 150.0f) {
           float rf = mg_clamp(dr / rw, 0, 1), by = ry - 0.9f + 0.6f * rf * rf, bt = mg_smooth(rw + 0.25f, rw + 4.5f, dr);
-          y = dr <= rw + 0.25f ? (by + (fminf(y, by) - by) * 0.25f) : ((ry - 0.25f + 0.25f * (dr - rw)) * (1.0f - bt) + y * bt);
+          float cy = dr <= rw + 0.25f ? (by + (fminf(y, by) - by) * 0.25f) : ((ry - 0.25f + 0.25f * (dr - rw)) * (1.0f - bt) + y * bt);
+          y += (cy - y) * (1.0f - mg_smooth(130, 150, z));
         } else {
           float bhw = 1.0f, bys = y, bdt = trib_nearest(x, z, &bhw, &bys, 0);
           if (bdt < bhw * 2.2f + 2.2f) { float gc = (1.0f - mg_smooth(bhw * 0.9f, bhw * 2.2f + 2.0f, bdt)) * mg_smooth(rw + 0.25f, rw + 2, dr); y += ((bys - 0.3f) - y) * gc; }
@@ -428,7 +433,7 @@ MG_NOINL void add_fluted_spire(uint32_t bv, int kind, float ox, float oz, float 
   for (int iy = 0; iy <= NY; iy++) {
     float t = (kind == 5 && iy > NR) ? 1.0f : (float)iy / (kind == 5 ? NR : NY), lx = ox, lz = oz;
     float y = dn ? (y0 - t * H) : (y0 + t * (kind == 3 || kind == 4 ? H - y0 : H)), rad = R0, flg = 0, rsc = 1.0f, ycr = 0;
-    float uvy = t * (kind == 5 ? (out_mouth ? 0.905f : 0.72f) : 1.0f), lat = 0;
+    float uvy = t * (kind == 5 ? (out_mouth ? 0.9f : 0.72f) : 1.0f), lat = 0;
     if (dn) rad = (!iy || iy == NY) ? 0.02f : R0 * (1.0f - t + expf(-t * 5.0f)) * (1.0f + 0.12f * sinf(t * 24.0f + sk));
     else if (kind == 2) { float sp = sinf(t * MG_PI); lx += 0.45f * sinf(t * 4.5f) * sp; rad = 0.4f + 0.3f * sp + 2.5f * expf(-t * 7.0f) + expf((t - 1.0f) * 7.0f); }
     else if (kind == 3) { float p = sk * 1.5f + 0.35f, ln = 0.1f + (sk ? 0.7f : 0.4f) * t * t; lx = cosf(p) * ln; lz = sinf(p) * ln; rad = (0.1f + 0.25f * sqrtf(t) + 0.1f * t * t) * (iy == NY ? 0.5f : 1.0f); lat = 0.45f * cosf(t * 24.0f) * t; }
@@ -437,7 +442,7 @@ MG_NOINL void add_fluted_spire(uint32_t bv, int kind, float ox, float oz, float 
       lx += 0.45f * sinf(t * 2.5f + sk) * t; lz += 0.35f * cosf(t * 2.0f + sk) * t; rad = R0 * (1.0f - 0.6f * t);
       if (iy == NR && out_mouth) { out_mouth[0] = lx; out_mouth[1] = y0 + H; out_mouth[2] = lz; out_mouth[3] = rad * 0.65f; }
       flg = fmaxf(sinf(t * 22.0f + sk), 0); flg *= flg * flg * sinf(t * MG_PI);
-      if (iy > NR) { int d = iy - NR; rsc = 1.0f - 0.3f * d; ycr = out_mouth ? -0.6f * d : 0.15f * d; if (out_mouth) uvy = 0.92f + 0.028f * d; }
+      if (iy > NR) { int d = iy - NR; rsc = 1.0f - 0.3f * d; ycr = out_mouth ? -0.6f * d : 0.15f * d; if (out_mouth) uvy = 0.92f + 0.03f * d; }
     }
     for (int ia = 0; ia < NA; ia++) {
       float ang = ia * MG_TAU / NA, ca = cosf(ang), sa = sinf(ang), r = rad, yy = y + ycr;
@@ -592,6 +597,8 @@ MG_NOINL void add_arctic_tern_mesh(uint32_t bv) {
 
 /* ---- BUILDER 5: Compact Table-Driven Instance Scatter Engine ---- */
 typedef struct { uint8_t mids[4], nvar, zone, flags, count, seed, sc0, scsp, syv, rx; int8_t d0, yoff, ymin, ymax; int16_t z0, zsp, dsp; } ScatterCfg;
+static float g_z0_obs[1200][3];
+static int g_z0_nobs;
 
 MG_NOINL void run_scatter(const ScatterCfg *s, int mult) {
   uint32_t sb = (uint32_t)s->seed * 10u; mg_seed = 0x5A179901u ^ (sb * 2654435761u);
@@ -618,7 +625,21 @@ MG_NOINL void run_scatter(const ScatterCfg *s, int mult) {
     if ((s->flags & 32) && s->yoff < 0) { sy = fminf(sc, (-0.45f - y) / 5.0f); if (sy < 0.3f) continue; sc = fminf(sc, sy * 1.2f); }
     float rx = (mg_rnd() - 0.5f) * rxm, ry = (s->flags & 64) ? (mg_rnd() - 0.5f) * 1.5f : mg_rnd() * MG_TAU;
     float rz = (s->flags & 128) ? (-side * (0.3f + 0.2f * mg_rnd())) : ((mg_rnd() - 0.5f) * rxm);
-    geo_add_inst(s->mids[i % s->nvar], x + ((s->flags & 8) ? side * 0.65f : 0), y, wz + z, rx, ry, rz, sc, sy, sb + (uint32_t)i * 7u);
+    uint8_t mid = s->mids[i % s->nvar];
+    float px = x + ((s->flags & 8) ? side * 0.65f : 0);
+    if (!s->zone) {
+      if (s->mids[0] == MESH_KELP0) {
+        if (fabsf(fabsf(z - 29.0f) - 15.0f) < 5.0f) continue;
+        int j = 0;
+        for (; j < g_z0_nobs; j++) if (mg_len2(px - g_z0_obs[j][0], z - g_z0_obs[j][1]) < g_z0_obs[j][2]) break;
+        if (j < g_z0_nobs) continue;
+      } else {
+        float *o = g_z0_obs[g_z0_nobs++];
+        o[0] = px; o[1] = z;
+        o[2] = (mid == MESH_CORAL_TABLE ? 2.0f : mid == MESH_SAND_BOULDER || mid == MESH_CORAL_BRAIN ? 1.4f : 0.7f) * sc + 0.25f;
+      }
+    }
+    geo_add_inst(mid, px, y, wz + z, rx, ry, rz, sc, sy, sb + (uint32_t)i * 7u);
   }
 }
 
@@ -627,31 +648,31 @@ MG_NOINL void run_scatter(const ScatterCfg *s, int mult) {
  * ============================================================================ */
 static void generate_all_geometry(void) {
 #ifdef HALOCLINE_DEV
-  memset(&g_geo, 0, sizeof g_geo); memset(g_vent_mouths, 0, sizeof g_vent_mouths); g_n_vents = 0;
+  memset(&g_geo, 0, sizeof g_geo); memset(g_vent_mouths, 0, sizeof g_vent_mouths); g_z0_nobs = 0;
 #endif
   mg_seed = 0x5A17C0DEu;
 
-  /* 1. ALL 5 HIGH-RAM ERODED TERRAINS (512^2 Reef/Magma/Ice, 400^2 Abyss/Brine, 700K-900K droplets!) */
+  /* 1. ALL 5 HIGH-RAM ERODED TERRAINS (768^2 Reef/Magma, 640^2 Ice, 576^2 Abyss/Brine, 1.1M-1.7M droplets!) */
   static const int16_t tc[5][8] = {
-    { MESH_REEF_TERRAIN,0,512,-80,80,-45,115,85 }, { MESH_ABYSS_CANYON,1,400,-52,52,-25,105,70 },
-    { MESH_MAGMA_VALLEY,2,512,-65,65,-20,175,90 }, { MESH_BRINE_BASIN, 3,400,-55,55,-55, 55,70 }, { MESH_ICE_FLOOR,4,512,-56,56,-25,90,70 }
+    { MESH_REEF_TERRAIN,0,768,-80,80,-45,115,160 }, { MESH_ABYSS_CANYON,1,576,-52,52,-25,105,110 },
+    { MESH_MAGMA_VALLEY,2,768,-74,74,-20,175,170 }, { MESH_BRINE_BASIN, 3,576,-55,55,-55, 55,110 }, { MESH_ICE_FLOOR,4,640,-56,56,-25,90,130 }
   };
   for (int i = 0; i < 5; i++) build_eroded_terrain(tc[i]);
 
-  /* 2. ALL 12 HIGH-RAM L3-SDF HERO SCULPTURES (208x160x208 Icebergs, 208^3 Arches/Vault — compact int8_t!) */
+  /* 2. ALL 12 HIGH-RAM L3-SDF HERO SCULPTURES (272x208x272 Icebergs, 272^3 Arches/Vault — compact int8_t!) */
   static const int8_t sc[12][13] = {
-    { MESH_SEA_ARCH,      0, MAT_REEF_ROCK,       2, 52,36,28,-54,-42,-21,54,  8,21 },
-    { MESH_ABYSS_ARCH,    1, MAT_ABYSS_BASALT,    1, 48,33,22,-55,-41,-20,55, 33,20 },
-    { MESH_BRINE_RIBS,    2, MAT_BRINE_CARBONATE, 2, 36,22,19,-18, -1, -9,18, 14, 9 },
-    { MESH_ICE_ARCH,      3, MAT_GLACIAL_ICE,     1, 48,34,24,-50,-42,-17,50,  1,17 },
-    { MESH_ICEBERG,       4, MAT_GLACIAL_ICE,     1, 52,40,52,-58,-24,-58,58, 60,58 },
-    { MESH_ICEBERG2,      5, MAT_GLACIAL_ICE,     1, 52,40,52,-58,-24,-58,58, 64,58 },
-    { MESH_ICEBERG3,      6, MAT_GLACIAL_ICE,     1, 52,38,52,-56,-24,-48,56, 48,48 },
-    { MESH_ICE_FLOE,      7, MAT_GLACIAL_ICE,     1, 32,13,32,-19, -6,-19,19,  4,19 },
-    { MESH_KARST_PILLAR,  8, MAT_BRINE_CARBONATE, 2, 28,36,28,-10,-10,-10,11, 25,10 },
-    { MESH_KARST_PILLAR2, 9, MAT_BRINE_CARBONATE, 2, 28,34,28,-10,-10,-10,10, 21,10 },
-    { MESH_CORAL_BRAIN,  10, MAT_CORAL_BRAIN,     2, 28,22,28, -4, -1, -4, 4,  4, 4 },
-    { MESH_CENOTE_VAULT, 11, MAT_BRINE_CARBONATE, 1, 52,26,52,-86, 17,-86,86, 57,86 }
+    { MESH_SEA_ARCH,      0, MAT_REEF_ROCK,       2, 68,48,36,-54,-42,-21,54,  8,21 },
+    { MESH_ABYSS_ARCH,    1, MAT_ABYSS_BASALT,    1, 64,44,30,-55,-41,-20,55, 33,20 },
+    { MESH_BRINE_RIBS,    2, MAT_BRINE_CARBONATE, 2, 48,30,26,-18, -1, -9,18, 14, 9 },
+    { MESH_ICE_ARCH,      3, MAT_GLACIAL_ICE,     1, 64,44,32,-50,-42,-17,50,  1,17 },
+    { MESH_ICEBERG,       4, MAT_GLACIAL_ICE,     1, 68,52,68,-58,-24,-58,58, 60,58 },
+    { MESH_ICEBERG2,      5, MAT_GLACIAL_ICE,     1, 68,52,68,-58,-24,-58,58, 64,58 },
+    { MESH_ICEBERG3,      6, MAT_GLACIAL_ICE,     1, 68,50,68,-56,-24,-48,56, 48,48 },
+    { MESH_ICE_FLOE,      7, MAT_GLACIAL_ICE,     1, 44,18,44,-19, -6,-19,19,  4,19 },
+    { MESH_KARST_PILLAR,  8, MAT_BRINE_CARBONATE, 2, 40,50,40,-10,-10,-10,11, 25,10 },
+    { MESH_KARST_PILLAR2, 9, MAT_BRINE_CARBONATE, 2, 40,48,40,-10,-10,-10,10, 21,10 },
+    { MESH_CORAL_BRAIN,  10, MAT_CORAL_BRAIN,     2, 44,32,44, -4, -1, -4, 4,  4, 4 },
+    { MESH_CENOTE_VAULT, 11, MAT_BRINE_CARBONATE, 1, 68,34,68,-86, 17,-86,86, 57,86 }
   };
   for (int i = 0; i < 12; i++) l3_sdf_extract(sc[i]);
 
@@ -679,7 +700,7 @@ static void generate_all_geometry(void) {
   {
     static const int8_t hx[8][14] = {
       { MESH_BASALT_PILLAR,    MAT_ABYSS_BASALT,   7,0,22,-42,95,68,68, 1, 9,  9,11,14 },
-      { MESH_BRINE_CRYSTALS,   MAT_BRINE_CRYSTAL,  9,3, 6, -3,22,18,18,12, 9, 32,95,90 },
+      { MESH_BRINE_CRYSTALS,   MAT_BRINE_CRYSTAL, 18,3, 9, -3,22,20,13,16,10, 32,95,90 },
       { MESH_VENT_CRYSTAL,     MAT_MINERAL_CRYSTAL,11,3,1, -1, 5, 6, 6,14, 9, 88,68,26 },
       { MESH_ANCHOR_ICE_FLOWER,MAT_POLAR_BENTHIC,  12,3,1, -1, 5, 8, 2,18, 9, 22,84,100 },
       { MESH_BRASH_ICE,        MAT_GLACIAL_ICE,    8,0,28, -6, 7,68,58, 0, 9, 42,82,96 },
@@ -690,7 +711,7 @@ static void generate_all_geometry(void) {
     for (int m = 0; m < 8; m++) {
       const int8_t *h = hx[m]; uint32_t bv = geo_begin_mesh(h[0]); add_mesh_blobs(bv, m == 5 ? MESH_VENT_CRYSTAL : h[0]);
       for (int c = 0; c < h[2]; c++) {
-        float a = m == 7 ? (c * MG_TAU * 0.2f) : (c * 2.4f), ca = cosf(a), sa = sinf(a), fr = (float)c / h[2], sc_ = m == 7 ? 1.0f : (1.0f - 0.45f * fr);
+        float a = m == 7 ? (c * MG_TAU * 0.2f) : (c * 2.4f), ca = cosf(a), sa = sinf(a), fr = (float)c / h[2], sc_ = m == 7 ? 1.0f : (1.0f - (m == 1 ? 0.65f : 0.45f) * fr);
         float rd = (c || m >= 6) ? (0.3f + 0.7f * fr) * h[4] * 0.1f : 0, tl = (c || m >= 6) ? (0.2f + (m >= 6 ? 0.8f : fr)) * h[9] * 0.05f : 0.05f, st = sinf(tl);
         float ln = h[6] * 0.2f * sc_; int gold = m == 1 && (c % 3 == 2);
         geo_col(gold ? 0.9f : h[11] * 0.01f, gold ? 0.85f : h[12] * 0.01f, gold ? 0.5f : h[13] * 0.01f, h[1]);
@@ -739,15 +760,15 @@ static void generate_all_geometry(void) {
       }
       geo_col(0.35f, 0, 0, MAT_KELP_STALK); add_tube_ex(bv, pts, rads, 33, 7, 0.08f, 0); add_mesh_blobs(bv, MESH_KELP0);
       for (int b = 0; b < 20; b++) {
-        float tb = 0.15f + 0.85f * b / 20.0f, can = mg_smooth(0.75f, 0.95f, tb), a = b * 2.4f + k * 1.5f, bph = mg_rnd(), sp_ = sinf(tb * MG_PI);
+        float tb = 0.25f + 0.75f * b / 20.0f, can = mg_smooth(0.75f, 0.95f, tb), a = b * 2.4f + k * 1.5f, bph = mg_rnd(), sp_ = sinf(tb * MG_PI);
         const float *o = pts + 3 * (int)(tb * 32.0f); float dx = cosf(a) * 0.8f + 0.4f, dz = sinf(a) * 0.8f, rl = mg_len2(dx, dz) + 1e-6f; dx /= rl; dz /= rl;
-        float cl = (1.8f + 1.3f * sp_) * (1.0f + 0.5f * can), cw = 0.25f + 0.1f * sp_;
+        float cl = (1.6f + 1.3f * sp_) * (1.0f + 0.5f * can), cw = 0.25f + 0.1f * sp_;
         geo_col(tb, bph, 1, MAT_KELP_STALK); add_blob(bv, o[0] + dx * 0.1f, o[1] + 0.05f, o[2] + dz * 0.1f, 0.05f, 0.1f, 0.05f, 6, 4, 0);
         uint32_t st = g_geo.nv - bv; geo_col(tb, bph, can, MAT_KELP_BLADE);
         for (int j = 0; j <= 12; j++) {
           float u = j / 12.0f, su = sinf(u * MG_PI), fw = 0.1f + cl * u, r = ((b & 1) ? 0.4f : -0.4f) + u, cr = cosf(r), sr = sinf(r);
           float w = fmaxf(su * cw, 0.01f), lat = 0.3f * sinf(u * 3.5f + b) * u;
-          float cx = o[0] + dx * fw - dz * lat, cy = o[1] + 0.08f + 0.3f * cl * (su - u * u) * (1.0f - 0.5f * can), cz = o[2] + dz * fw + dx * lat, rip = cr * 0.05f * sinf(u * 22.0f + b) * su;
+          float cx = o[0] + dx * fw - dz * lat, cy = o[1] + 0.08f + 0.3f * cl * (su - 0.55f * u * u) * (1.0f - 0.5f * can), cz = o[2] + dz * fw + dx * lat, rip = cr * 0.05f * sinf(u * 22.0f + b) * su;
           for (int iw = 0; iw <= 4; iw++) { float vf = iw * 0.25f, sw = (vf * 2.0f - 1.0f) * w; geo_v(cx - dz * cr * sw, cy + sr * sw + rip, cz + dx * cr * sw, u, vf); }
         }
         geo_grid(st, 4, 12, 0, 0);
@@ -775,7 +796,7 @@ static void generate_all_geometry(void) {
     }
     geo_end_mesh(MESH_CENOTE_ROOTS, 1);
 
-    geo_begin_mesh(MESH_ICE_CEILING); const int NC = 448;
+    geo_begin_mesh(MESH_ICE_CEILING); const int NC = 640;
     for (int iz = 0; iz <= NC; iz++) {
       float z = -36.0f + ((float)iz / NC) * 100.0f, cx = zone_cx(3, z), lw = ice_lead_halfw(z);
       for (int ix = 0; ix <= NC; ix++) {
@@ -784,7 +805,7 @@ static void generate_all_geometry(void) {
         geo_col(0.25f + 0.5f * (1.0f - dp), 0.7f + 0.25f * (1.0f - dp), 0.95f, MAT_GLACIAL_ICE); geo_v(x, y, z, x * 0.1f, z * 0.1f);
       }
     }
-    for (int iz = 0; iz < NC; iz++) for (int ix = 0; ix < NC; ix++) if (abs(2 * ix + 1 - NC) >= 36) {
+    for (int iz = 0; iz < NC; iz++) for (int ix = 0; ix < NC; ix++) if (abs(2 * ix + 1 - NC) >= 52) {
       uint32_t a = (uint32_t)(iz * (NC + 1) + ix), b = a + 1u, c = a + (uint32_t)(NC + 1), d = c + 1u; geo_add_tri(a, b, c); geo_add_tri(b, d, c);
     }
     geo_end_mesh(MESH_ICE_CEILING, 1);
@@ -792,9 +813,9 @@ static void generate_all_geometry(void) {
 
   /* 6. ACT 3 STRICTLY DOWNHILL LAVA NETWORK & HERO DYNAMIC FAUNA */
   {
-    uint32_t bv = geo_begin_mesh(MESH_LAVAFALL); const int NUR = 24, NZR = 300; uint32_t str = g_geo.nv - bv;
+    uint32_t bv = geo_begin_mesh(MESH_LAVAFALL); const int NUR = 32, NZR = 360; uint32_t str = g_geo.nv - bv;
     for (int iz = 0; iz <= NZR; iz++) {
-      float z = -20.0f + ((float)iz / NZR) * 190.0f, rx = lava_river_x(z), rw = lava_river_w(z), ry = lava_river_y(z);
+      float z = -20.0f + ((float)iz / NZR) * 150.0f, rx = lava_river_x(z), rw = lava_river_w(z), ry = lava_river_y(z);
       float dr = (lava_river_x(z + 0.25f) - lava_river_x(z - 0.25f)) * 2.0f, it = 1.0f / mg_len2(dr, 1.0f);
       for (int iu = 0; iu <= NUR; iu++) {
         float u = (float)iu / NUR, s = u * 2.0f - 1.0f, ab = fabsf(s), af = ab / 0.75f, lat = (s < 0 ? -1.0f : 1.0f) * (ab <= 0.75f ? af * rw : rw + (ab - 0.75f) * 7.5f);
@@ -816,7 +837,7 @@ static void generate_all_geometry(void) {
         float tx = g_tx[c][i1] - g_tx[c][i0], tz = g_tz[c][i1] - g_tz[c][i0], tl = mg_len2(tx, tz) + 1e-6f;
         float nx = -tz / tl * hw, nz = tx / tl * hw, sin_ = mg_smooth(0, 0.08f, v);
         for (int iu = 0; iu <= 16; iu++) {
-          float u = iu * 0.0625f, s = u * 2.0f - 1.0f, ab = fabsf(s), wx = wxc + nx * s, wz = wzc + nz * s;
+          float u = iu / 16.0f, s = u * 2.0f - 1.0f, ab = fabsf(s), wx = wxc + nx * s, wz = wzc + nz * s;
           float lh = ab <= 0.6f ? (0.08f + 0.1f * (1.0f - (ab / 0.6f) * (ab / 0.6f))) : (0.08f - 1.8f * (ab - 0.6f));
           float ys = yc + (-0.35f * (1.0f - sin_) + lh * sin_), dr = fabsf(wx - lava_river_x(wz)), rwz = lava_river_w(wz), ryz = lava_river_y(wz);
           float inr = mg_smooth(rwz + 1.25f, rwz * 0.65f, dr) * mg_smooth(0.55f, 0.8f, v), sub = fmaxf(mg_smooth(rwz * 0.95f, rwz * 0.45f, dr), mg_smooth(0.85f, 1, v));
@@ -869,16 +890,15 @@ static void generate_all_geometry(void) {
     bv = geo_begin_mesh(MESH_DYN_NARWHAL); add_narwhal_mesh(bv); geo_end_mesh(MESH_DYN_NARWHAL, 2);
     bv = geo_begin_mesh(MESH_DYN_BIRD); add_arctic_tern_mesh(bv); geo_end_mesh(MESH_DYN_BIRD, 2);
 
-    static const uint8_t cl[7][2] = { {MESH_GLASS_SPONGE1,MESH_GLASS_SPONGE},{MESH_TUBEWORM1,MESH_TUBEWORM0},{MESH_DYN_NARWHAL1,MESH_DYN_NARWHAL},{MESH_DYN_NARWHAL2,MESH_DYN_NARWHAL},{MESH_DYN_BIRD1,MESH_DYN_BIRD},{MESH_DYN_BIRD2,MESH_DYN_BIRD},{MESH_DYN_BIRD3,MESH_DYN_BIRD} };
-    for (int i = 0; i < 7; i++) {
-      MeshRange mr = g_geo.ranges[cl[i][1]]; geo_begin_mesh(cl[i][0]); geo_reserve_v(mr.v_cnt); geo_reserve_i(mr.i_cnt);
-      memcpy(g_geo.verts + g_geo.nv, g_geo.verts + mr.v_off, (size_t)mr.v_cnt * sizeof(GeoVert));
-      memcpy(g_geo.idx + g_geo.ni, g_geo.idx + mr.i_off, (size_t)mr.i_cnt * 4u);
-      g_geo.nv += mr.v_cnt; g_geo.ni += mr.i_cnt; geo_end_mesh(cl[i][0], 0);
+    static const uint8_t cl[10][2] = { {MESH_GLASS_SPONGE1,MESH_GLASS_SPONGE},{MESH_TUBEWORM1,MESH_TUBEWORM0},{MESH_DYN_NARWHAL1,MESH_DYN_NARWHAL},{MESH_DYN_NARWHAL2,MESH_DYN_NARWHAL},{MESH_DYN_BIRD1,MESH_DYN_BIRD},{MESH_DYN_BIRD2,MESH_DYN_BIRD},{MESH_DYN_BIRD3,MESH_DYN_BIRD},{MESH_DYN_MANTA1,MESH_DYN_MANTA},{MESH_DYN_MANTA2,MESH_DYN_MANTA},{0,MESH_DYN_NARWHAL} };
+    for (int i = 0; i < 10; i++) {
+      MeshRange mr = g_geo.ranges[cl[i][1]];
+      if (i == 9) g_narwhal_rest_voff = g_geo.nv; else geo_begin_mesh(cl[i][0]);
+      geo_reserve_v(mr.v_cnt);
+      memcpy(g_geo.verts + g_geo.nv, g_geo.verts + mr.v_off, (size_t)mr.v_cnt * sizeof(GeoVert)); g_geo.nv += mr.v_cnt;
+      if (i < 9) { geo_reserve_i(mr.i_cnt); memcpy(g_geo.idx + g_geo.ni, g_geo.idx + mr.i_off, (size_t)mr.i_cnt * 4u); g_geo.ni += mr.i_cnt; geo_end_mesh(cl[i][0], 0); }
     }
-    MeshRange nr = g_geo.ranges[MESH_DYN_NARWHAL]; geo_reserve_v(nr.v_cnt); g_narwhal_rest_voff = g_geo.nv;
-    memcpy(g_geo.verts + g_narwhal_rest_voff, g_geo.verts + nr.v_off, (size_t)nr.v_cnt * sizeof(GeoVert)); g_geo.nv += nr.v_cnt;
-    g_act2_phys_v_total = g_geo.ranges[MESH_SEA_FAN].v_cnt + g_geo.ranges[MESH_SEA_FAN1].v_cnt + g_geo.ranges[MESH_GLASS_SPONGE].v_cnt + g_geo.ranges[MESH_GLASS_SPONGE1].v_cnt;
+    g_act2_phys_v_total = g_geo.ranges[MESH_SEA_FAN].v_cnt + g_geo.ranges[MESH_SEA_FAN1].v_cnt + g_geo.ranges[MESH_GLASS_SPONGE].v_cnt * 2u;
   }
 
   /* 7. UNIFIED COMPACT STATIC WORLD INSTANCE PLACEMENT (ALL 5 ZONES!) */
@@ -902,11 +922,11 @@ static void generate_all_geometry(void) {
 
   static const ScatterCfg scat[] = {
     { {MESH_CORAL_STAG0,MESH_CORAL_STAG1,MESH_CORAL_TABLE,MESH_CORAL_BRAIN}, 4,0,  0,200,  1, 78,120,35,18, 16, -2,-104, -10,-220, 820,260 },
-    { {MESH_KELP0,MESH_KELP1,MESH_KELP2,MESH_KELP3},                         4,0, 69,152, 10, 84, 52,34, 8, 29, -1, -88, -14,  50, 590,210 },
     { {MESH_REEF_SEAFAN,MESH_REEF_SEAFAN1,0,0},                              2,0,197, 64, 82, 88,102, 0,22, 25, -1, -96, -12,-100, 740,195 },
     { {MESH_REEF_SEAFAN,MESH_CORAL_TABLE,MESH_CORAL_STAG0,MESH_REEF_SEAFAN1},4,0,141, 76, 92, 96, 95, 0,18, 79, -4,-104, -13, 580, 340,125 },
     { {MESH_SAND_BOULDER,MESH_REEF_COBBLE,MESH_REEF_RUBBLE,0},               3,0,  3,160,102, 66, 82,38,14,  0, -1, -88, -42,-150, 790, 78 },
     { {MESH_SAND_BOULDER,MESH_REEF_RUBBLE,0,0},                              2,0,  5,140,145, 72, 80,38,14, 10, -1, -88, -42,-150, 770, 70 },
+    { {MESH_KELP0,MESH_KELP1,MESH_KELP2,MESH_KELP3},                         4,0, 69,250, 10, 84, 52,34, 8, 29, -1, -88, -14,  50, 590,210 },
     { {MESH_BASALT_PILLAR,0,0,0},                                            1,1,  5, 22, 12, 78, 68,45, 6, 57,-10,-128, 127,  40, 740, 80 },
     { {MESH_GLASS_SPONGE,MESH_GLASS_SPONGE1,0,0},                            2,1,132, 64, 15, 72, 90, 0,24, 42, -3,-128, 127,   0, 840,110 },
     { {MESH_SEA_FAN,MESH_SEA_FAN1,0,0},                                      2,1,132, 92, 20, 78,105,30,20, 32, -2,-128, 127,  20, 820,125 },
@@ -935,15 +955,17 @@ static void generate_all_geometry(void) {
       for (int st = 0; st < 16 && trib_nearest(vx, vz, 0, 0, 1) < 3.5f; st++) { vx += sd * 0.85f; if (st >= 8) vz += (st & 1) ? 1.3f : -1.3f; }
       geo_add_inst((uint32_t)(MESH_CHIMNEY0 + pr), vx, sample_tg(&g_tg[2], vx, vz) - 2.0f, WZ_MAGMA + vz, 0, i * 1.4f, 0, sc_, sy, (uint32_t)(300 + i));
       const float *m = g_geo.insts[g_geo.ninst - 1].m, *cm = chimney_mouths[pr];
-      for (int k = 0; k < 3; k++) g_vent_mouths[g_n_vents][k] = m[k * 4] * cm[0] + m[k * 4 + 1] * cm[1] + m[k * 4 + 2] * cm[2] + m[k * 4 + 3];
-      g_vent_mouths[g_n_vents++][3] = cm[3] * sc_;
+      for (int k = 0; k < 3; k++) g_vent_mouths[i][k] = m[k * 4] * cm[0] + m[k * 4 + 1] * cm[1] + m[k * 4 + 2] * cm[2] + m[k * 4 + 3];
+      g_vent_mouths[i][3] = cm[3] * sc_;
     }
     memcpy(g_vent_mouths + 14, g_vent_mouths, 10 * 16);
-    for (int i = 0; i < 120; i++) {
-      int bg = i < 28, cry = i >= 64; float sd = (i & 1) ? 1.0f : -1.0f, z = bg ? (-6.0f + mg_rnd() * 100.0f) : (4.0f + (i % 46) * 1.5f + (mg_rnd() - 0.5f) * 3.0f);
-      float x = lava_river_x(z) + sd * (bg ? (18.0f + mg_rnd() * 20.0f) : (lava_river_w(z) + 4.0f + mg_rnd() * 8.0f)), sc_ = (bg ? 0.75f : 0.55f) + 0.7f * mg_rnd();
+    for (int i = 0; i < 140; i++) {
+      int bg = i < 48, cry = i >= 84; float sd = (i & 1) ? 1.0f : -1.0f;
+      float z = bg ? (-6.0f + mg_rnd() * 150.0f) : (4.0f + (i % 46) * 1.5f + (mg_rnd() - 0.5f) * 3.0f);
+      float x = lava_river_x(z) + sd * (bg ? (16.0f + mg_rnd() * 24.0f) : (lava_river_w(z) + 4.0f + mg_rnd() * 8.0f));
+      float sc_ = (bg ? (z > 80.0f ? 1.2f : 0.75f) : 0.55f) + 0.7f * mg_rnd();
       if (trib_nearest(x, z, 0, 0, 1) >= (bg ? 3.0f : 2.65f))
-        geo_add_inst((uint32_t)(bg ? MESH_CHIMNEY0 + i % 3 : (cry ? MESH_VENT_CRYSTAL : MESH_TUBEWORM0 + (i & 1))), x, sample_tg(&g_tg[2], x, z) - (bg ? 2.0f : 0.15f), WZ_MAGMA + z, 0, mg_rnd() * MG_TAU, bg ? 0 : -sd * 0.2f, sc_, sc_, (uint32_t)(350 + i * 5));
+        geo_add_inst((uint32_t)(bg ? MESH_CHIMNEY0 + i % 3 : (cry ? MESH_VENT_CRYSTAL : MESH_TUBEWORM0 + (i & 1))), x, sample_tg(&g_tg[2], x, z) - (bg ? 2.0f : 0.15f), WZ_MAGMA + z, 0, mg_rnd() * MG_TAU, bg ? 0 : -sd * 0.2f, sc_, sc_, (uint32_t)(bg && z > 80.0f ? 320 : 350 + i * 5));
     }
   }
 
@@ -959,5 +981,5 @@ static void generate_all_geometry(void) {
     float fy = sample_tg(&g_tg[4], bx, bz), sy = mg_clamp(fmaxf((ice_ceiling_height(bx, bz) + 1.4f) - fy, 5.5f) / 16.0f, 0.4f, 1.3f), sc_ = 0.85f + 0.15f * (i % 3);
     geo_add_inst(MESH_BRINICLE, bx, fy, WZ_ICE + bz, 0, mg_rnd() * MG_TAU, 0, sc_, sy, (uint32_t)(510 + i));
   }
-  for (int i = 0; i < 5; i++) free(g_tg[i].H);
+  for (int i = 0; i < 5; i++) SHIP_FREE(g_tg[i].H);
 }

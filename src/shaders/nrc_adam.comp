@@ -8,19 +8,19 @@ layout(std430,binding=4) buffer BW  { float bw[]; };
 layout(std430,binding=5) buffer BM  { float bm[]; };
 layout(std430,binding=6) buffer BV  { float bv[]; };
 layout(std430,binding=7) buffer BG  { float bg[]; };
-layout(std430,binding=8) writeonly buffer B16  { float16_t b16[]; };
+layout(std430,binding=8) buffer B16  { float16_t b16[]; };
 layout(std430,binding=9) buffer E32 { float e[]; };
 layout(std430,binding=10) buffer BE { float be[]; };
-layout(std430,binding=11) writeonly buffer B16E { float16_t b16e[]; };
+layout(std430,binding=11) buffer B16E { float16_t b16e[]; };
 layout(push_constant) uniform PC { uint nw; float lr, b1, b2, eps, c1, c2, inv_scale, ema; } pc;
 
-float adamStep(float p, inout float m_, inout float v_, float gr) {
-  gr = (isnan(gr) || isinf(gr)) ? 0. : clamp(gr * pc.inv_scale, -1e4, 1e4);
-  m_ = mix(gr, m_, pc.b1); v_ = mix(gr * gr, v_, pc.b2);
-  return clamp(p - pc.lr * m_ * pc.c1 / (sqrt(max(v_ * pc.c2, 0.)) + pc.eps), -4., 4.);
+void adamStep(inout float p, inout float m_, inout float v_, inout float gr, inout float e_) {
+  float q = !(abs(gr) < 1e30) ? 0. : clamp(gr * pc.inv_scale, -1e4, 1e4); gr = 0.;
+  m_ = mix(q, m_, pc.b1); v_ = mix(q * q, v_, pc.b2);
+  p = clamp(p - pc.lr * m_ * pc.c1 / (sqrt(max(v_ * pc.c2, 0.)) + pc.eps), -4., 4.); e_ = mix(e_, p, pc.ema);
 }
 void main() {
   uint i = gl_GlobalInvocationID.x;
-  if (i < pc.nw) { float p = adamStep(w[i], m[i], v[i], g[i]); w[i] = p; g[i] = 0.; e[i] = mix(e[i], p, pc.ema); }
-  if (i < 320u) { float p = adamStep(bw[i], bm[i], bv[i], bg[i]), q = mix(be[i], p, pc.ema); bw[i] = p; bg[i] = 0.; b16[i] = float16_t(p); be[i] = q; b16e[i] = float16_t(q); }
+  if (i < pc.nw) adamStep(w[i], m[i], v[i], g[i], e[i]);
+  if (i < 320u) { adamStep(bw[i], bm[i], bv[i], bg[i], be[i]); b16[i] = float16_t(bw[i]); b16e[i] = float16_t(be[i]); }
 }

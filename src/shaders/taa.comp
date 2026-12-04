@@ -11,8 +11,8 @@ void main() {
   fv = getCamera(pc.prev_time, ro, ta).x; camBasis(ro, ta, fw, rt, up); vec3 rel = wp - ro; float pz = dot(rel, fw);
   vec2 pu = vec2(dot(rel, rt) / asp, -dot(rel, up)) / (max(pz, 1e-4) * tan(radians(fv) * .5)) * .5 + .5;
   bool ok = pz > .05 && pu == clamp(pu, 0., 1.), nD = cur.a < 0.;
-  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { vec4 ns = textureLod(uScene, uv + vec2(i, j) * iR, 0.); nD = nD || ns.a < 0.; vec3 s = r2y(ns.rgb); m1 += s; m2 += s * s; }
+  for (int k = 0; k < 9; k++) { vec4 ns = textureLod(uScene, uv + vec2(k % 3 - 1, k / 3 - 1) * iR, 0.); nD = nD || ns.a < 0.; vec3 s = r2y(ns.rgb); m1 += s; m2 += s * s; }
   m1 /= 9.; vec3 sg = sqrt(max(m2 / 9. - m1 * m1, 0.)) * (nD ? .7 : 1.4), cl = clamp(r2y(textureLod(uHistory, pu, 0.).rgb), m1 - sg, m1 + sg);
-  vec3 res = mix(ok ? max(cl.x + vec3(cl.y - cl.z, cl.z, -cl.y - cl.z), 0.) : cur.rgb, cur.rgb, ok ? (nD ? .8 : .1) : 1.);
-  imageStore(imgTAA, px, vec4(any(isnan(res)) || any(isinf(res)) ? cur.rgb : res, dp));
+  vec3 res = mix(max(cl.x + vec3(cl.y - cl.z, cl.z, -cl.y - cl.z), 0.), cur.rgb, ok ? (nD ? .8 : .1) : 1.);
+  imageStore(imgTAA, px, vec4(!(dot(res, res) < 1e30) ? cur.rgb : res, dp));
 }

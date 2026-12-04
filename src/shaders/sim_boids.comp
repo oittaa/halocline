@@ -3,7 +3,7 @@ layout(local_size_x = 64) in;
 
 float gT; uint gH; vec3 gC;
 void rot2(inout float a, inout float b, float g) { float c = cos(g), s = sin(g), t = a * c - b * s; b = a * s + b * c; a = t; }
-uint dynMid(bool isB, uint k) { uint pk = syncRaw[gH + (isB ? 133u : 31u)]; return k == 0u ? (isB ? 51u : 31u) : k == 1u ? (pk & 65535u) : k == 2u ? (pk >> 16u) : (syncRaw[gH + 134u] & 65535u); }
+uint dynMid(bool isB, uint k) { return k == 0u ? (isB ? 51u : 31u) : (isB ? 61u : 53u) + k; }
 vec3 pushCam(vec3 p, float d) { vec3 v = p - gC; float l = length(v); return l < d ? p + normalize(v + vec3(0,.01,1)) * (d - l) : p; }
 
 /* Act 5 Cleared Narwhals (EXACT collision-cleared spline paths: min_clr +2.71m!) */
@@ -48,15 +48,21 @@ vec3 skinV(bool isB, vec3 p, vec2 uv, uint k, float yR, float bk) {
   }
   return p - vec3(0, fE * .08 * st, 0);
 }
+vec3 mantaP(uint k, float t) {
+  float fk = float(k), f3 = float(k % 3u), z = -9. + fk * 9.5 + t * (1.5 + .08 * f3); vec2 ad = (vec2(z) - vec2(14,44)) * .16;
+  return vec3(actX(0, z) + (4. + sin(fk * 2.)) * sin(t * (.22 + .03 * fk) + fk * 1.4), -6.5 - 1.1 * f3 + .8 * sin(t * (.3 + .04 * fk) + fk * 2.) - dot(exp(-ad * ad), vec2(1)), z);
+}
 vec3 fishP(uint fi, float t, vec3 r) {
   int sc = int(fi & 3u); float fs = float(sc), sz = 1.5 + fs * 23., th = float(fi) * .01 + t * (.4 + .1 * r.x) + fs * 1.6, ph = r.y * TAU + t * (.7 + .2 * r.z) + th * 2., cr = 3. + 2. * r.z + (.6 + r.x) * cos(ph);
-  return pushCam(vec3(actX(0, sz) + ((sc & 1) == 0 ? 1.5 : -1.8) + cr * cos(th) * .9, clamp(-6. - float(sc == 3) * 3. + sin(ph) * .7, -11.5, -2.), sz + cr * sin(th)), 5.5);
+  vec3 p = vec3(actX(0, sz) + ((sc & 1) == 0 ? 1.5 : -1.8) + cr * cos(th) * .9, clamp(-6. - float(sc == 3) * 3. + sin(ph) * .7, -11.5, -2.), sz + cr * sin(th));
+  vec3 ms = vec3(1,1.6,1); for (uint mk = 0u; mk < 6u; mk++) { vec3 dv = (p - mantaP(mk, t)) * ms; float dl = length(dv); if (dl < 4.5) p += normalize(dv + vec3(0,.01,1)) * (4.5 - dl) / ms; }
+  p.y = min(p.y, -1.6); return pushCam(p, 5.5);
 }
 vec3 birdP(uint i, float t) {
   float fi = float(i), dt = t - 170.; bool h = i < 3u, g = i < 10u;
   float a = h ? (i == 1u ? -.3 : .35) * dt + .5 + fi * 1.7 : t * (g ? .25 : .35) + fi;
-  return (h ? vec3(0, 7.5 + fi * 2.5 + 2. * sstep(170., 176., t), 4086. + fi * 9.) : vec3(g ? 4. : -34., g ? 16. : 14., g ? 4130. : 4138.))
-       + vec3(cos(a) * (h ? 16. + fi * 2.5 : g ? 26. : 16.), (h ? 2.5 : 4.) * sin((h ? dt * .5 : a) + fi), sin(a) * (h ? 13. + fi : 16.));
+  return (h ? vec3(0, 14. + fi * 2.5 + 8. * sstep(170., 177., t), 4130. + fi * 13.) : vec3(g ? 8. : -38., g ? 24. : 21., g ? 4165. : 4178.))
+       + vec3(cos(a) * (h ? 24. + fi * 3. : g ? 34. : 24.), (h ? 3. : 4.5) * sin((h ? dt * .5 : a) + fi), sin(a) * (h ? 16. + fi * 2. : 22.));
 }
 
 void main() {
@@ -70,19 +76,25 @@ void main() {
     vec2 uv = vec2(gv.p_ux.w, gv.n_uy.w); vec3 b1 = orthoT(rn), b2 = cross(rn, b1), d0 = skinV(isB, rp, uv, k, yr, bk), cr = cross(skinV(isB, rp + b1 * .004, uv, k, yr, bk) - d0, skinV(isB, rp + b2 * .004, uv, k, yr, bk) - d0);
     gVerts[lv].p_ux = vec4(d0, uv.x); gVerts[lv].n_uy = vec4(length(cr) > 1e-9 ? normalize(cr) : rn, uv.y); if (!isB) gVerts[lv].col_mat = gv.col_mat; return;
   }
-  if (abs(pc.p2 - 3.) < .5 || (abs(pc.p2 - 1.) < .25 && i < pc.n_dyn)) {
-    bool a2 = pc.p2 > 2.; if (a2 && i >= syncRaw[gH + 135u]) return;
-    uint p2 = syncRaw[gH + (a2 ? 132u : 23u)], ids[6] = a2 ? uint[6](39u, p2 & 65535u, 10u, p2 >> 16u, 0u, 0u) : uint[6](6u, 7u, 8u, p2 & 65535u, p2 >> 16u, syncRaw[gH + 24u] & 65535u);
-    uint li = i, mid = ids[0]; int v = 0; for (int k = 0; k < (a2 ? 4 : 6); k++) { uint vc = gRange[ids[k]].z; if (li < vc) { mid = ids[k]; v = k; break; } li -= vc; }
-    uint lv = gRange[mid].x + li; GeoVert gv = gVerts[a2 ? lv : syncRaw[gH + 22u] + i]; vec3 p0 = gv.p_ux.xyz, n0 = gv.n_uy.xyz;
-    if (a2 && i < 18432u) { if (boids[i * 2u].w == 0.) { boids[i * 2u] = vec4(p0, 1); boids[i * 2u + 1u] = vec4(n0, 0); } else { p0 = boids[i * 2u].xyz; n0 = boids[i * 2u + 1u].xyz; } }
-    int pk = (a2 ? 6 : 0) + v; bool kp = pk < 4; float h0 = p0.y - (kp ? .15 : .12); vec3 pD = p0, nD = n0;
-    if (h0 > 0.) {
-      float fk = float(pk), hn = min(h0 / (kp ? 12. : 2.), 1.3), w = sstep(0., kp ? 2.4 : .35, h0) * (.3 + .7 * hn) * hn * (kp ? 1.2 : .3), p1 = gT * 1.2 - h0 * (kp ? .35 : .85) + fk * 1.6 + dot(p0.xz, vec2(.08,.06));
-      vec2 xz = vec2(sin(p1) + .4 * sin(p1 * .6 + fk), .4 * cos(p1 * .6 + fk)) * w;
-      pD += vec3(xz.x, -.06 * dot(xz, xz) / (.5 + h0), xz.y); nD = normalize(vec3(n0.x, n0.y - dot(xz * (1.4 / max(p0.y, .4)), n0.xz), n0.z) + vec3(0,1e-5,0));
+  if ((abs(pc.p2 - 3.) < .5 || abs(pc.p2 - 1.) < .25) && i < pc.n_dyn) {
+    bool a2 = pc.p2 > 2.;
+    const uint ids[13] = uint[13](6u, 7u, 8u, 52u, 50u, 53u, 23u, 65u, 66u, 39u, 60u, 10u, 61u);
+    uint li = i, mid = ids[0]; int v = 0; for (int k = 0; k < (a2 ? 4 : 9); k++) { uint id = ids[k + (a2 ? 9 : 0)], vc = gRange[id].z; if (li < vc) { mid = id; v = k; break; } li -= vc; }
+    uint lv = gRange[mid].x + li; GeoVert gv = gVerts[a2 ? lv : syncRaw[gH + 22u] + i]; vec3 p0 = gv.p_ux.xyz, n0 = gv.n_uy.xyz, pD = p0, nD = n0;
+    if (a2 && i < 18432u) { if (boids[i * 2u].w == 0.) { boids[i * 2u] = vec4(p0, 1); boids[i * 2u + 1u] = vec4(n0, 0); } else { p0 = boids[i * 2u].xyz; n0 = boids[i * 2u + 1u].xyz; pD = p0; nD = n0; } }
+    if (!a2 && v >= 6) {
+      float fk = float(v - 6), ax = abs(p0.x) * .33, wf = ax * ax, ph0 = gT * (1.8 + .2 * fk) + fk * 2., ph = ph0 - ax * 1.4 + p0.z * .4, sp = sin(ph), cp = cos(ph), tw = sstep(-.7, -2.8, p0.z);
+      pD += vec3(-p0.x * .1 * wf * sp * sp + cos(ph0 * .75 + p0.z) * tw * .25, sp * wf - .08 * sin(ph0) * (1. - wf) + sin(ph0 + p0.z) * tw * .35, 0);
+      nD = normalize(vec3(n0.x - n0.y * sign(p0.x) * (2. * ax * sp - 1.4 * wf * cp) * .33, n0.y, n0.z - n0.y * wf * cp * .4));
+    } else {
+      int pk = (a2 ? 6 : 0) + v; bool kp = pk < 4; float h0 = p0.y - (kp ? .15 : .12);
+      if (h0 > 0.) {
+        float fk = float(pk), hn = min(h0 / (kp ? 12. : 2.), 1.3), w = sstep(0., kp ? 2.4 : .35, h0) * (.3 + .7 * hn) * hn * (kp ? 1.2 : .3), p1 = gT * 1.2 - h0 * (kp ? .35 : .85) + fk * 1.6 + dot(p0.xz, vec2(.08,.06));
+        vec2 xz = vec2(sin(p1) + .4 * sin(p1 * .6 + fk), .4 * cos(p1 * .6 + fk)) * w;
+        pD += vec3(xz.x, -.06 * dot(xz, xz) / (.5 + h0), xz.y); nD = normalize(vec3(n0.x, n0.y - dot(xz * (1.4 / max(p0.y, .4)), n0.xz), n0.z) + vec3(0,1e-5,0));
+      }
+      if (!a2 && kp && int(gv.col_mat.w + .5) == 5) pD += nD * (.2 * sin(gT * 1.8 - gv.p_ux.w * 4.5 + gv.col_mat.y * TAU)) * sstep(0., .2, gv.p_ux.w) * sstep(.15, 1.2, p0.y);
     }
-    if (!a2 && kp && int(gv.col_mat.w + .5) == 5) pD += nD * (.2 * sin(gT * 1.8 - gv.p_ux.w * 4.5 + gv.col_mat.y * TAU)) * sstep(0., .2, gv.p_ux.w) * sstep(.15, 1.2, p0.y);
     gVerts[lv].p_ux.xyz = pD; gVerts[lv].n_uy.xyz = nD; return;
   }
   if (i >= pc.n_dyn) return;
@@ -93,8 +105,9 @@ void main() {
 
   if (act <= 1) {
     if (i < 6u) {
-      float a0 = gT * (.2 + .04 * fi) + fi * 1.2, r = 6. + 2.2 * sin(fi * 2.), z = 10. + fi * 10. + sin(a0 * .7) * 12., s = .8 + .3 * rnd.x, b0 = a0 * 1.2 + fi;
-      p = vec3(actX(0, z) + cos(a0) * r, -5.5 - sin(b0), z); fw = vec3(-sin(a0) * r, -cos(b0), cos(a0 * .7) * 8.5); sc = vec3(s, s * (1. + .2 * sin(gT * 2.2 + fi)), s); mid = 23u; sd = i + 10u; ao = 2u;
+      p = mantaP(i, gT); vec3 v0 = normalize(p - mantaP(i, gT - .18)), v1 = normalize(mantaP(i, gT + .18) - p); fw = normalize(v0 + v1);
+      vec3 r0 = normalize(cross(U, fw)); up = U + r0 * clamp(dot(v1 - v0, r0) * 5.5, -.45, .45); sc = vec3(.82 + .24 * rnd.x);
+      uint mv = i % 3u; mid = mv == 0u ? 23u : 64u + mv; sd = i + 10u; ao = 142u + mv * 2u;
     } else { p = fishP(i - 6u, gT, rnd); fw = fishP(i - 6u, gT + .04, rnd) - p + vec3(1e-5,0,0); sc = vec3(.6 + .3 * rnd.y); mid = 22u; sd = (i - 6u) & 1023u; ao = 0u; }
   } else if (act == 2 && i < 3u) {
     float a0 = gT * .4 + fi * 2., sz = gC.z - 1e3 + 14. + fi * 6. + 2. * sin(a0), pl = 1. + .1 * sin(gT * 2. + fi * 2.), s = .85 - fi * .07;
@@ -102,8 +115,8 @@ void main() {
   } else if (act == 5 && i < 3u) {
     float yr, bk; narPose(i, p, fw, up, yr, bk); sc = vec3(1.1 - fi * .1); mid = dynMid(false, i); sd = i + 30u; ao = i == 0u ? 6u : 24u + i * 2u;
   } else if (act == 6 && i < 16u) {
-    p = pushCam(birdP(i, gT), 12.); fw = normalize(birdP(i, gT + .1) - p + vec3(1e-5,0,0)); up = U + normalize(cross(U, fw) + vec3(1e-4,0,0)) * (i == 1u ? .4 : -.4);
-    uint bv = i & 3u; sc = vec3(1.4 + .2 * rnd.z); mid = dynMid(true, bv); sd = (i + 50u) & 1023u; ao = bv == 0u ? 20u : 134u + bv * 2u;
+    p = pushCam(birdP(i, gT), 28.); fw = normalize(birdP(i, gT + .1) - p + vec3(1e-5,0,0)); up = U + normalize(cross(U, fw) + vec3(1e-4,0,0)) * (i == 1u ? .4 : -.4);
+    uint bv = i & 3u; sc = vec3(.9 + .18 * rnd.z); mid = dynMid(true, bv); sd = (i + 50u) & 1023u; ao = bv == 0u ? 20u : 134u + bv * 2u;
   } else {
     bool bub = false; float s = 0.;
     if (act == 2) { p = pushCam(vec3((rnd.y - .5) * 30., mix(-10., 12., fract(rnd.z - gT * .02)), 1e3 + mix(-18., 68., rnd.x)), 3.5); s = .25 + .35 * rnd.x; sd |= 1024u; }

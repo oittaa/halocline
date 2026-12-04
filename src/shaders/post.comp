@@ -1,4 +1,4 @@
-/* post.comp — True 64K filmic mastering, sharpen, letterbox, Palatino SDF titles & telemetry */
+/* post.comp — True 64K filmic mastering, sharpen, full 16:9 Palatino SDF titles & telemetry */
 layout(local_size_x = 8, local_size_y = 8) in;
 
 void main() {
@@ -12,24 +12,23 @@ void main() {
   if (any(isnan(hdr))) { atomicAdd(syncRaw[sB], 1u); hdr = vec3(0); }
   if (any(isinf(hdr))) { atomicAdd(syncRaw[sB + 1u], 1u); hdr = vec3(0); }
 #else
-  if (any(isnan(hdr)) || any(isinf(hdr))) hdr = vec3(0);
+  if (!(dot(hdr, hdr) < 1e30)) hdr = vec3(0);
 #endif
   const float eM[7] = float[7](1.05, 1.12, 1.38, 1.15, 1.28, 1.02, .96), ts[9] = float[9](3.5, 13, 31.5, 61.5, 91.5, 121.5, 144, 171.2, 171.2);
   vec3 lW = vec3(.21,.72,.07), v = hdr * eM[clamp(act, 0, 6)] * pc.exposure, col = sat3((v * (2.51 * v + .03)) / (v * (2.43 * v + .59) + .14));
   col = mix(col, col * col * (3. - 2. * col), .1) * mix(vec3(.9,1,1.1), vec3(1.1,1,.9), sstep(.2, .8, dot(col, lW))) * (1. - .3 * sstep(.2, .9, r2)) * sstep(0., 3., t) * sstep(180., 177., t);
-  float bar = max(0., (1. - res.x / res.y / 2.2) * .5), inF = sstep(bar, bar + .003, min(uv.y, 1. - uv.y)); col *= inF;
   for (int k = 0; k < 9; k++) {
     float u = t - ts[k], dur = k == 0 ? 8.2 : k >= 7 ? 7.8 : 5.2; bool big = k == 0 || k == 7;
-    vec2 lo = (uv - vec2(.5, k == 0 ? .48 : k == 7 ? .46 : k == 8 ? .56 : .8)) / (big ? vec2(.43,.07) : vec2(.38,.034));
+    vec2 lo = (uv - vec2(.5, k == 0 ? .48 : k == 7 ? .46 : k == 8 ? .56 : .85)) / (big ? vec2(.43,.07) : vec2(.38,.034));
     if (u > 0. && u < dur && abs(lo.x) < 1. && abs(lo.y) < 1.) {
       float sd = textureLod(uFontSDF, vec2(lo.x * .5 + .5, (float(k == 7 ? 0 : k == 8 ? 7 : k) + lo.y * .5 + .5) * .125), 0.).r;
       float sw = sstep(lo.x - .2, lo.x + .05, (k >= 7 ? 1. : sat(u * .5)) * 2.4 - 1.2), fl = sstep(-.025, .035, sd) * sw, hl = sstep(-.5, .02, sd) * (1. - fl) * .6 * sw, gl = exp(-pow((lo.x - mix(-1.2, 1.2, u / dur)) * 5.5, 2.));
       col = mix(col, mix(vec3(.01,.03,.06), mix(vec3(.8,.9,1), vec3(1,.9,.7), .6 + .3 * gl) * (.8 + gl), fl), sat(fl + hl) * sstep(0., 1.4, u) * sstep(dur, dur - 1.6, u) * (big ? .9 : .8));
     }
   }
-  vec3 srgb = sat3(pow(sat3(col + (u01(pcgHash(uint(px.x) ^ pcgHash(uint(px.y) + pc.frame * 7919u))) - .5) * .014 * inF), vec3(.4545)));
+  vec3 srgb = sat3(pow(sat3(col + (u01(pcgHash(uint(px.x) ^ pcgHash(uint(px.y) + pc.frame * 7919u))) - .5) * .014), vec3(.4545)));
 #ifdef HALOCLINE_DEV
-  if (inF > .5 && ((px.x | px.y) & 1) == 0) atomicAdd(syncRaw[sB + 2u], uint(dot(srgb, lW) * 255. + .5) * 4u);
+  if (((px.x | px.y) & 1) == 0) atomicAdd(syncRaw[sB + 2u], uint(dot(srgb, lW) * 255. + .5) * 4u);
   imageStore(imgFinal16, px, vec4(srgb, 1));
 #endif
   imageStore(imgFinal, px, vec4(srgb, 1));

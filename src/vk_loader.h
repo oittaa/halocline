@@ -29,13 +29,17 @@ static void *dl_load_tbl(const char *lib, const char *p, void **dst) {
   return so;
 }
 
-#if HALOCLINE_USE_NRC
+#if HALOCLINE_USE_NRC && defined(HALOCLINE_DEV)
 #define VK_IPROC_NRC_FUNCS X(EnumerateDeviceExtensionProperties)
+#else
+#define VK_IPROC_NRC_FUNCS
+#endif
+
+#if HALOCLINE_USE_NRC
 #define VK_DPROC_NRC_FUNCS \
   X(ConvertCooperativeVectorMatrixNV) \
   X(CmdConvertCooperativeVectorMatrixNV)
 #else
-#define VK_IPROC_NRC_FUNCS
 #define VK_DPROC_NRC_FUNCS
 #endif
 
@@ -45,6 +49,7 @@ static void *dl_load_tbl(const char *lib, const char *p, void **dst) {
   X(GetPhysicalDeviceSurfaceSupportKHR) \
   X(GetPhysicalDeviceSurfaceFormatsKHR)
 #define VK_DPROC_DEV_FUNCS \
+  X(DeviceWaitIdle) \
   X(DestroySwapchainKHR) \
   X(DestroyImage) \
   X(FreeMemory) \
@@ -97,7 +102,6 @@ static void *dl_load_tbl(const char *lib, const char *p, void **dst) {
   X(BeginCommandBuffer) \
   X(EndCommandBuffer) \
   X(QueueSubmit) \
-  X(DeviceWaitIdle) \
   X(CreateFence) \
   X(WaitForFences) \
   X(ResetFences) \
@@ -137,16 +141,15 @@ static const char vk_dproc_names[] = VK_DPROC_FUNCS;
 #undef X
 
 static void vk_load_global(void) {
-  dl_load_tbl("libvulkan.so.1", "vkGetInstanceProcAddr\0", (void **)&vkf.vkGetInstanceProcAddr);
-  vkf.vkCreateInstance = (PFN_vkCreateInstance)vkf.vkGetInstanceProcAddr(0, "vkCreateInstance");
+  dl_load_tbl("libvulkan.so.1", "vkGetInstanceProcAddr\0vkCreateInstance\0", (void **)&vkf.vkGetInstanceProcAddr);
 }
 
-static void vk_load_list(VkInstance inst, VkDevice dev, const char *p, PFN_vkVoidFunction *dst) {
+static void vk_load_list(void *h, int is_dev, const char *p, PFN_vkVoidFunction *dst) {
   char buf[64] = "vk";
   while (*p) {
     char *q = buf + 2;
     while ((*q++ = *p++) != 0) {}
-    *dst++ = dev ? vkf.vkGetDeviceProcAddr(dev, buf) : vkf.vkGetInstanceProcAddr(inst, buf);
+    *dst++ = is_dev ? vkf.vkGetDeviceProcAddr((VkDevice)h, buf) : vkf.vkGetInstanceProcAddr((VkInstance)h, buf);
   }
 }
 
@@ -155,7 +158,7 @@ static void vk_load_instance(VkInstance inst) {
 }
 
 static void vk_load_device(VkDevice dev) {
-  vk_load_list(0, dev, vk_dproc_names, (PFN_vkVoidFunction *)&vkf.vkGetDeviceQueue);
+  vk_load_list(dev, 1, vk_dproc_names, (PFN_vkVoidFunction *)&vkf.vkGetDeviceQueue);
 }
 
 #define vkCreateInstance vkf.vkCreateInstance

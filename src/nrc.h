@@ -12,17 +12,24 @@
 #endif
 
 typedef struct {
-  VkBuffer b; VkDeviceMemory m; VkDeviceSize sz; void *map; VkDeviceAddress addr;
+  VkBuffer b; void *map; VkDeviceAddress addr;
+#ifdef HALOCLINE_DEV
+  VkDeviceMemory m; VkDeviceSize sz;
+#endif
 } VkBuf;
 
-static VkBuf vk_mkbuf(VkDeviceSize sz, int host);
+static VkDevice g_dev;
+static VkDescriptorPool g_dpool;
+static VkCommandBuffer g_cmd;
+static void vk_mkbuf(VkBuf *B, VkDeviceSize sz, int host);
 static void vk_upload(VkBuf *dst, const void *src, VkDeviceSize sz);
-static void vk_zero(VkBuf *dst);
-static VkCommandBuffer vk_oneshot_begin(void);
-static void vk_oneshot_end(VkCommandBuffer c);
-static void vk_barrier_all(VkCommandBuffer c);
-static VkShaderModule vk_compile_stage(int stage_id, const char *dev_file, int use_common, int use_nrc, const char *defs);
+static void vk_begin_cmd(void);
+static void vk_submit_wait(void);
+static void vk_barrier_all(void);
+static VkShaderModule vk_compile_stage(int stage_id, const char *dev_file, int use_nrc, const char *defs);
 static void vk_mkpipes(const VkPipelineLayout *pls, int pl_stride, const VkShaderModule *sms, int n, VkPipeline *out);
+static void vk_mk_dsl_pl(const VkDescriptorSetLayoutBinding *b, uint32_t nb, uint32_t psz, VkDescriptorSetLayout *dsl, VkPipelineLayout *pl);
+static void vk_dispatch(VkPipeline p, VkPipelineLayout pl, VkDescriptorSet ds, const void *pc, uint32_t psz, uint32_t gx, uint32_t gy, uint32_t gz);
 
 enum { NRC_NL = 5, NRC_MAXS = 1 << 17, NRC_SNAP_ACTS = 7 };
 
@@ -35,6 +42,7 @@ enum {
   NB_CNT
 };
 static const uint8_t nrc_rows[NRC_NL] = { 64, 64, 64, 64, 16 };
+static const uint8_t nrc_zids[10] = { NB_M32, NB_V32, NB_G32, NB_BM, NB_BV, NB_BG, NB_BW, NB_BE, NB_B16, NB_B16E };
 
 typedef struct {
   int enabled;
@@ -59,7 +67,7 @@ static NrcState g_nrc;
 #define NRC_BUF_SF   (g_nrc.b[NB_SF].b)
 #define NRC_BUF_ST   (g_nrc.b[NB_ST].b)
 
-static size_t nrc_conv_host(VkDevice dev, int l, VkComponentTypeKHR dt, const void *src, void *dst, size_t sz) {
+static size_t nrc_conv_host(int l, VkComponentTypeKHR dt, const void *src, void *dst, size_t sz) {
   static VkConvertCooperativeVectorMatrixInfoNV ci;
   ci.sType = VK_STRUCTURE_TYPE_CONVERT_COOPERATIVE_VECTOR_MATRIX_INFO_NV;
   ci.srcSize = src ? 4u * 64u * nrc_rows[l] : 0;
@@ -73,11 +81,11 @@ static size_t nrc_conv_host(VkDevice dev, int l, VkComponentTypeKHR dt, const vo
   ci.srcLayout = VK_COOPERATIVE_VECTOR_MATRIX_LAYOUT_ROW_MAJOR_NV;
   ci.srcStride = 256u;
   ci.dstLayout = VK_COOPERATIVE_VECTOR_MATRIX_LAYOUT_TRAINING_OPTIMAL_NV;
-  VCK(vkConvertCooperativeVectorMatrixNV(dev, &ci));
+  VCK(vkConvertCooperativeVectorMatrixNV(g_dev, &ci));
   return sz;
 }
 
-static void nrc_conv_16(VkCommandBuffer c, int init_from_w32) {
+static void nrc_conv_16(int init_from_w32) {
   NrcState *N = &g_nrc;
   static VkConvertCooperativeVectorMatrixInfoNV ci[2 * NRC_NL];
   size_t sz[2 * NRC_NL];
@@ -95,10 +103,10 @@ static void nrc_conv_16(VkCommandBuffer c, int init_from_w32) {
     ci[k].numColumns = 64u;
     ci[k].srcLayout = ci[k].dstLayout = VK_COOPERATIVE_VECTOR_MATRIX_LAYOUT_TRAINING_OPTIMAL_NV;
   }
-  vkCmdConvertCooperativeVectorMatrixNV(c, 2 * NRC_NL, ci);
+  vkCmdConvertCooperativeVectorMatrixNV(g_cmd, 2 * NRC_NL, ci);
 }
 
-static void nrc_upd_ds(VkDevice dev, VkDescriptorSet ds, const uint8_t *ids, uint32_t n) {
+static void nrc_upd_ds(VkDescriptorSet ds, const uint8_t *ids, uint32_t n) {
   static VkDescriptorBufferInfo bi[12];
   static VkWriteDescriptorSet w[12];
   for (uint32_t i = 0; i < n; i++) {
@@ -108,22 +116,23 @@ static void nrc_upd_ds(VkDevice dev, VkDescriptorSet ds, const uint8_t *ids, uin
     w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     w[i].pBufferInfo = &bi[i];
   }
-  vkUpdateDescriptorSets(dev, n, w, 0, 0);
+  vkUpdateDescriptorSets(g_dev, n, w, 0, 0);
 }
 
-static void nrc_init(VkDevice dev, VkDescriptorPool dpool, int enable_nrc) {
+static void nrc_init(int enable_nrc) {
   NrcState *N = &g_nrc;
   N->enabled = enable_nrc && (vkConvertCooperativeVectorMatrixNV != 0);
   if (!N->enabled) {
     static const uint8_t dum[4] = { NB_W16E, NB_B16E, NB_SF, NB_ST };
-    for (int i = 0; i < 4; i++) { N->b[dum[i]] = vk_mkbuf(4096, 0); vk_zero(&N->b[dum[i]]); }
+    VkBuf d; vk_mkbuf(&d, 4096, 0);
+    for (int i = 0; i < 4; i++) N->b[dum[i]] = d;
     return;
   }
 
   uint32_t o16 = 0, o32 = 0;
   for (int l = 0; l < NRC_NL; l++) {
-    N->sz16[l] = (uint32_t)nrc_conv_host(dev, l, VK_COMPONENT_TYPE_FLOAT16_KHR, 0, 0, 0);
-    N->sz32[l] = (uint32_t)nrc_conv_host(dev, l, VK_COMPONENT_TYPE_FLOAT32_KHR, 0, 0, 0);
+    N->sz16[l] = (uint32_t)nrc_conv_host(l, VK_COMPONENT_TYPE_FLOAT16_KHR, 0, 0, 0);
+    N->sz32[l] = (uint32_t)nrc_conv_host(l, VK_COMPONENT_TYPE_FLOAT32_KHR, 0, 0, 0);
     N->off16[l] = o16; N->off32[l] = o32;
     o16 = (o16 + N->sz16[l] + 63u) & ~63u;
     o32 = (o32 + N->sz32[l] + 63u) & ~63u;
@@ -134,7 +143,7 @@ static void nrc_init(VkDevice dev, VkDescriptorPool dpool, int enable_nrc) {
   N->snap_st[1] = 1280u;
   N->snap_st[2] = 1024u;
 
-  unsigned char *w = (unsigned char *)calloc(1, N->tot32);
+  static unsigned char w[262144];
   static float rm[64 * 64];
   uint32_t rng = 0x2468ACE1u;
   for (int l = 0; l < NRC_NL; l++) {
@@ -144,7 +153,7 @@ static void nrc_init(VkDevice dev, VkDescriptorPool dpool, int enable_nrc) {
       rng = rng * 1664525u + 1013904223u;
       rm[i] = a * ((float)(rng >> 8) * (2.0f / 16777216.0f) - 1.0f);
     }
-    nrc_conv_host(dev, l, VK_COMPONENT_TYPE_FLOAT32_KHR, rm, w + N->off32[l], N->sz32[l]);
+    nrc_conv_host(l, VK_COMPONENT_TYPE_FLOAT32_KHR, rm, w + N->off32[l], N->sz32[l]);
   }
 
   /* Compact table-driven allocation of all 23 NRC buffers (W16/W16E reconverted on restore!) */
@@ -153,11 +162,11 @@ static void nrc_init(VkDevice dev, VkDescriptorPool dpool, int enable_nrc) {
     (VkDeviceSize)N->snap_st[0] * 7u, 1280u * 7u, 1024u * 7u
   };
   static const uint8_t bk[NB_CNT] = { 0,0,0,0,0,0, 1,1, 2,2,2,2,2, 3,3, 4,5, 6,6, 7,7, 8,8 };
-  for (int i = 0; i < NB_CNT; i++) N->b[i] = vk_mkbuf(szs[bk[i]], 0);
+  for (int i = 0; i < NB_CNT; i++) vk_mkbuf(&N->b[i], szs[bk[i]], 0);
   vk_upload(&N->b[NB_INIT], w, N->tot32);
-  SHIP_FREE(w);
-  vk_zero(&N->b[NB_SF]);
-  vk_zero(&N->b[NB_ST]);
+  vk_begin_cmd();
+  for (int i = NB_SF; i <= NB_ST; i++) vkCmdFillBuffer(g_cmd, N->b[i].b, 0, VK_WHOLE_SIZE, 0);
+  vk_submit_wait();
 #ifdef HALOCLINE_DEV
   VkDeviceSize smem = N->b[NB_INIT].sz;
   for (int i = NB_SW32; i < NB_CNT; i++) smem += N->b[i].sz;
@@ -172,42 +181,29 @@ static void nrc_init(VkDevice dev, VkDescriptorPool dpool, int enable_nrc) {
   static const uint8_t cnts[2] = { 6, 12 }, pusz[2] = { 48, 36 };
   VkShaderModule sms[2];
   for (int k = 0; k < 2; k++) {
-    VkDescriptorSetLayoutCreateInfo dli = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, cnts[k], bd };
-    VCK(vkCreateDescriptorSetLayout(dev, &dli, 0, &N->dsl[k]));
-    VkPushConstantRange pr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, pusz[k] };
-    VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 1, &N->dsl[k], 1, &pr };
-    VCK(vkCreatePipelineLayout(dev, &pli, 0, &N->pl[k]));
-    sms[k] = vk_compile_stage(9 + k, k ? "nrc_adam.comp" : "nrc_train.comp", 0, 0,
+    vk_mk_dsl_pl(bd, cnts[k], pusz[k], &N->dsl[k], &N->pl[k]);
+    sms[k] = vk_compile_stage(9 + k, k ? "nrc_adam.comp" : "nrc_train.comp", 0,
                               k ? 0 : "#extension GL_NV_cooperative_vector : require\n");
   }
   vk_mkpipes(N->pl, 1, sms, 2, N->p);
-  VkDescriptorSetAllocateInfo dai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, dpool, 2, N->dsl };
-  VCK(vkAllocateDescriptorSets(dev, &dai, N->ds));
+  VkDescriptorSetAllocateInfo dai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, g_dpool, 2, N->dsl };
+  VCK(vkAllocateDescriptorSets(g_dev, &dai, N->ds));
 
   static const uint8_t bt[6]  = { NB_W16, NB_B16, NB_G32, NB_BG, NB_SF, NB_ST };
   static const uint8_t ba[12] = { NB_W32, NB_M32, NB_V32, NB_G32, NB_BW, NB_BM, NB_BV, NB_BG, NB_B16, NB_E32, NB_BE, NB_B16E };
-  nrc_upd_ds(dev, N->ds[0], bt, 6);
-  nrc_upd_ds(dev, N->ds[1], ba, 12);
+  nrc_upd_ds(N->ds[0], bt, 6);
+  nrc_upd_ds(N->ds[1], ba, 12);
 }
 
-static void nrc_dispatch(VkCommandBuffer c, int k, const void *pc, uint32_t psz, uint32_t gx) {
-  vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, g_nrc.p[k]);
-  vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, g_nrc.pl[k], 0, 1, &g_nrc.ds[k], 0, 0);
-  vkCmdPushConstants(c, g_nrc.pl[k], VK_SHADER_STAGE_COMPUTE_BIT, 0, psz, pc);
-  vkCmdDispatch(c, gx, 1, 1);
-  vk_barrier_all(c);
-}
-
-static void nrc_record_step(VkCommandBuffer c, uint32_t nslots) {
+static void nrc_record_step(uint32_t nslots) {
   NrcState *N = &g_nrc;
-  if (!N->enabled || !nslots) return;
   if (nslots > NRC_MAXS) nslots = NRC_MAXS;
 
   struct { uint32_t off16[5], n, off32[5]; float scale; } tp;
   memcpy(tp.off16, N->off16, 20);
   memcpy(tp.off32, N->off32, 20);
   tp.n = nslots; tp.scale = 32.0f / 8192.0f;
-  nrc_dispatch(c, 0, &tp, sizeof tp, (nslots + 63u) / 64u);
+  vk_dispatch(N->p[0], N->pl[0], N->ds[0], &tp, sizeof tp, (nslots + 63u) / 64u, 1, 1);
 
   N->step++;
   N->p1 *= 0.9f; N->p2 *= 0.99f;
@@ -217,57 +213,51 @@ static void nrc_record_step(VkCommandBuffer c, uint32_t nslots) {
     1.0f / (1.0f - N->p2),
     1.0f / 32.0f, fmaxf(0.06f, 1.0f / (float)N->step)
   };
-  nrc_dispatch(c, 1, &ap, sizeof ap, (N->n32 + 255u) / 256u);
-  nrc_conv_16(c, 0);
-  vk_barrier_all(c);
+  vk_dispatch(N->p[1], N->pl[1], N->ds[1], &ap, sizeof ap, (N->n32 + 255u) / 256u, 1, 1);
+  nrc_conv_16(0);
+  vk_barrier_all();
 }
 
-static void nrc_copy_snap(VkCommandBuffer c, int act, int restore) {
+static void nrc_copy_snap(int act, int restore) {
   NrcState *N = &g_nrc;
   static const uint8_t live[6] = { NB_W32, NB_E32, NB_BW, NB_BE, NB_B16, NB_B16E };
-  const VkDeviceSize lens[3] = { N->tot32, 1280, 1024 };
   for (int i = 0; i < 6; i++) {
-    int g = i >> 1;
-    VkDeviceSize off = (VkDeviceSize)act * N->snap_st[g];
-    VkBufferCopy r = { restore ? off : 0, restore ? 0 : off, lens[g] };
-    vkCmdCopyBuffer(c, N->b[restore ? (NB_SW32 + i) : live[i]].b, N->b[restore ? live[i] : (NB_SW32 + i)].b, 1, &r);
+    uint32_t st = N->snap_st[i >> 1];
+    VkDeviceSize off = (VkDeviceSize)act * st;
+    VkBufferCopy r = { restore ? off : 0, restore ? 0 : off, st };
+    vkCmdCopyBuffer(g_cmd, N->b[restore ? (NB_SW32 + i) : live[i]].b, N->b[restore ? live[i] : (NB_SW32 + i)].b, 1, &r);
   }
 }
 
 static void nrc_reset_to_init(void) {
   NrcState *N = &g_nrc;
-  if (!N->enabled) return;
-  static const uint8_t zids[10] = { NB_M32, NB_V32, NB_G32, NB_BW, NB_BE, NB_BM, NB_BV, NB_BG, NB_B16, NB_B16E };
-  VkCommandBuffer c = vk_oneshot_begin();
+  vk_begin_cmd();
   VkBufferCopy r32 = { 0, 0, N->tot32 };
-  for (int i = 0; i < 2; i++) vkCmdCopyBuffer(c, N->b[NB_INIT].b, N->b[i].b, 1, &r32);
-  for (int i = 0; i < 10; i++) vkCmdFillBuffer(c, N->b[zids[i]].b, 0, VK_WHOLE_SIZE, 0);
-  vk_barrier_all(c);
-  nrc_conv_16(c, 1);
-  vk_barrier_all(c);
-  vk_oneshot_end(c);
+  for (int i = 0; i < 2; i++) vkCmdCopyBuffer(g_cmd, N->b[NB_INIT].b, N->b[i].b, 1, &r32);
+  for (int i = 0; i < 10; i++) vkCmdFillBuffer(g_cmd, N->b[nrc_zids[i]].b, 0, VK_WHOLE_SIZE, 0);
+  vk_barrier_all();
+  nrc_conv_16(1);
+  vk_barrier_all();
+  vk_submit_wait();
   N->step = 0; N->p1 = 1.0f; N->p2 = 1.0f; N->active_snap_act = -1;
 }
 
 static void nrc_save_act_snapshot(int act) {
   NrcState *N = &g_nrc;
-  if (!N->enabled || (unsigned)act >= NRC_SNAP_ACTS) return;
-  VkCommandBuffer c = vk_oneshot_begin();
-  nrc_copy_snap(c, act, 0);
-  vk_barrier_all(c);
-  vk_oneshot_end(c);
+  vk_begin_cmd();
+  nrc_copy_snap(act, 0);
+  vk_barrier_all();
+  vk_submit_wait();
   N->snap_ready[act] = 1; N->active_snap_act = act;
 }
 
-static void nrc_record_restore_act(VkCommandBuffer c, int act) {
+static void nrc_record_restore_act(int act) {
   NrcState *N = &g_nrc;
-  if (!N->enabled || (unsigned)act >= NRC_SNAP_ACTS || !N->snap_ready[act]) return;
-  static const uint8_t zids[6] = { NB_M32, NB_V32, NB_G32, NB_BM, NB_BV, NB_BG };
-  nrc_copy_snap(c, act, 1);
-  for (int i = 0; i < 6; i++) vkCmdFillBuffer(c, N->b[zids[i]].b, 0, VK_WHOLE_SIZE, 0);
-  vk_barrier_all(c);
-  nrc_conv_16(c, 0);
-  vk_barrier_all(c);
+  nrc_copy_snap(act, 1);
+  for (int i = 0; i < 6; i++) vkCmdFillBuffer(g_cmd, N->b[nrc_zids[i]].b, 0, VK_WHOLE_SIZE, 0);
+  vk_barrier_all();
+  nrc_conv_16(0);
+  vk_barrier_all();
   N->step = 16; N->p1 = 0.18530202f; N->p2 = 0.85145777f; N->active_snap_act = act;
 }
 
@@ -280,13 +270,14 @@ static NrcState g_nrc;
 #define NRC_BUF_SF   (g_nrc.b[2].b)
 #define NRC_BUF_ST   (g_nrc.b[3].b)
 
-static void nrc_init(VkDevice dev, VkDescriptorPool dpool, int enable_nrc) {
-  (void)dev; (void)dpool; (void)enable_nrc;
-  for (int i = 0; i < 4; i++) { g_nrc.b[i] = vk_mkbuf(4096, 0); vk_zero(&g_nrc.b[i]); }
+static void nrc_init(int enable_nrc) {
+  (void)enable_nrc;
+  VkBuf d; vk_mkbuf(&d, 4096, 0);
+  for (int i = 0; i < 4; i++) g_nrc.b[i] = d;
 }
-static inline void nrc_record_step(VkCommandBuffer c, uint32_t nslots) { (void)c; (void)nslots; }
+static inline void nrc_record_step(uint32_t nslots) { (void)nslots; }
 static inline void nrc_reset_to_init(void) {}
 static inline void nrc_save_act_snapshot(int act) { (void)act; }
-static inline void nrc_record_restore_act(VkCommandBuffer c, int act) { (void)c; (void)act; }
+static inline void nrc_record_restore_act(int act) { (void)act; }
 
 #endif

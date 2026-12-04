@@ -1,35 +1,31 @@
 /* nrc_train.comp — Tensor Core online backprop for Neural Radiance Cache */
 layout(local_size_x = 64) in;
-layout(std430,binding=0) readonly buffer W16 { float16_t w16[]; };
-layout(std430,binding=1) readonly buffer B16 { float16_t b16[]; };
+layout(std430,binding=0) buffer W16 { float16_t w16[]; };
+layout(std430,binding=1) buffer B16 { float16_t b16[]; };
 layout(std430,binding=2) buffer G32 { float g32[]; };
 layout(std430,binding=3) buffer GB  { float gb[]; };
-layout(std430,binding=4) readonly buffer SF { float16_t sf[]; };
-layout(std430,binding=5) readonly buffer ST { vec4 st[]; };
+layout(std430,binding=4) buffer SF { float16_t sf[]; };
+layout(std430,binding=5) buffer ST { vec4 st[]; };
 layout(push_constant) uniform PC { uint off16[5], n, off32[5]; float scale; } pc;
 
-void accL(coopvecNV<float16_t,64> gz, coopvecNV<float16_t,64> x, uint l) {
-  coopVecOuterProductAccumulateNV(coopvecNV<float,64>(gz), coopvecNV<float,64>(x), g32, pc.off32[l], 0, gl_CooperativeVectorMatrixLayoutTrainingOptimalNV, gl_ComponentTypeFloat32NV);
-  coopVecReduceSumAccumulateNV(coopvecNV<float,64>(gz), gb, l * 256u);
-}
 void main() {
-  uint i = gl_GlobalInvocationID.x; bool ok = i < pc.n && st[min(i, pc.n - 1u)].w > .5; uint ic = ok ? i : 0u;
-  coopvecNV<float16_t,64> z[4], h[5], gh, gz; coopvecNV<float16_t,16> y, gy = coopvecNV<float16_t,16>(float16_t(0));
-  coopVecLoadNV(h[0], sf, ic * 128u);
+  uint i = gl_GlobalInvocationID.x; bool ok = i < pc.n && st[min(i, pc.n - 1u)].w > .5;
+  coopvecNV<float16_t,64> z[4], h[5], gh, gz, z0 = coopvecNV<float16_t,64>(float16_t(0)); coopvecNV<float16_t,16> y, gy = coopvecNV<float16_t,16>(float16_t(0));
+  coopVecLoadNV(h[0], sf, (ok ? i : 0u) * 128u);
   for (uint l = 0u; l < 4u; l++) {
     coopVecMatMulAddNV(z[l], h[l], gl_ComponentTypeFloat16NV, w16, pc.off16[l], gl_ComponentTypeFloat16NV, b16, l * 128u, gl_ComponentTypeFloat16NV, 64, 64, gl_CooperativeVectorMatrixLayoutTrainingOptimalNV, false, 0);
-    h[l + 1u] = max(z[l], coopvecNV<float16_t,64>(float16_t(0)));
+    h[l + 1u] = max(z[l], z0);
   }
   coopVecMatMulAddNV(y, h[4], gl_ComponentTypeFloat16NV, w16, pc.off16[4], gl_ComponentTypeFloat16NV, b16, 512u, gl_ComponentTypeFloat16NV, 16, 64, gl_CooperativeVectorMatrixLayoutTrainingOptimalNV, false, 0);
-  vec3 yv = vec3(float(y[0]), float(y[1]), float(y[2])), t = st[ic].rgb;
-  if (any(isnan(yv + t)) || any(isinf(yv + t)) || dot(yv, yv) > 25e4) ok = false;
-  vec3 g = ok ? clamp(2. * (yv - t) / (yv * yv + .02) * pc.scale, -48., 48.) : vec3(0);
+  vec3 yv = vec3(y[0], y[1], y[2]), t = st[ok ? i : 0u].rgb, g = ok && dot(yv, yv) < 25e4 && dot(t, t) < 1e6 ? clamp(2. * (yv - t) / (yv * yv + .02) * pc.scale, -48., 48.) : vec3(0);
   for (int c = 0; c < 3; c++) gy[c] = float16_t(g[c]);
   coopVecOuterProductAccumulateNV(coopvecNV<float,16>(gy), coopvecNV<float,64>(h[4]), g32, pc.off32[4], 0, gl_CooperativeVectorMatrixLayoutTrainingOptimalNV, gl_ComponentTypeFloat32NV);
   coopVecReduceSumAccumulateNV(coopvecNV<float,16>(gy), gb, 1024u);
   coopVecMatMulNV(gh, gy, gl_ComponentTypeFloat16NV, w16, pc.off16[4], gl_ComponentTypeFloat16NV, 64, 16, gl_CooperativeVectorMatrixLayoutTrainingOptimalNV, true, 0);
   for (int l = 3; l >= 0; l--) {
     if (l < 3) coopVecMatMulNV(gh, gz, gl_ComponentTypeFloat16NV, w16, pc.off16[l + 1], gl_ComponentTypeFloat16NV, 64, 64, gl_CooperativeVectorMatrixLayoutTrainingOptimalNV, true, 0);
-    gz = gh * step(coopvecNV<float16_t,64>(float16_t(0)), z[l]); accL(gz, h[l], uint(l));
+    gz = gh * step(z0, z[l]);
+    coopVecOuterProductAccumulateNV(coopvecNV<float,64>(gz), coopvecNV<float,64>(h[l]), g32, pc.off32[l], 0, gl_CooperativeVectorMatrixLayoutTrainingOptimalNV, gl_ComponentTypeFloat32NV);
+    coopVecReduceSumAccumulateNV(coopvecNV<float,64>(gz), gb, uint(l) * 256u);
   }
 }

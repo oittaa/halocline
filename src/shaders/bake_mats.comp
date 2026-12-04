@@ -1,20 +1,21 @@
-/* bake_mats.comp — True 64K 10-layer 2K/4K GPU PBR Atlas (hardware uNoise3D-accelerated) */
+/* bake_mats.comp — True 64K 10-layer 4K GPU PBR Atlas (hardware uNoise3D-accelerated) */
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
+vec4 n3(vec2 p, float z) { return textureLod(uNoise3D, vec3(p, z), 0.); }
 void main() {
-  ivec3 id = ivec3(gl_GlobalInvocationID), ms = imageSize(imgMatAlb); if (any(greaterThanEqual(id, ms))) return;
-  vec2 uv = (vec2(id.xy) + .5) / float(ms.x); int L = id.z;
-  if (pc.p2 > .5 && pc.p2 < 1.5) {
-    int m = ms.x - 1; float dx = 0., dy = 0.;
-    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { float s = imageLoad(imgMatAlb, ivec3((id.x + i) & m, (id.y + j) & m, L)).r; dx += s * float(i); dy += s * float(j); }
-    vec4 c = imageLoad(imgMatAlb, id); imageStore(imgMatNrm, id, vec4(normalize(vec3(-dx * 2.5, -dy * 2.5, 1)).xy * .5 + .5, c.b, c.g)); return;
+  ivec3 id = ivec3(gl_GlobalInvocationID); int sz = imageSize(imgMatAlb).x, L = id.z;
+  vec2 uv = (vec2(id.xy) + .5) / float(sz);
+  if (int(pc.p2) == 1) {
+    int m = sz - 1; vec2 d = vec2(0);
+    for (int k = 0; k < 9; k++) { ivec2 o = ivec2(k % 3, k / 3) - 1; d += vec2(o) * imageLoad(imgMatAlb, ivec3((id.xy + o) & m, L)).r; }
+    vec4 c = imageLoad(imgMatAlb, id); imageStore(imgMatNrm, id, vec4(normalize(vec3(-d * 2.5, 1)).xy * .5 + .5, c.b, c.g)); return;
   }
   const vec3 C0[10] = vec3[10](vec3(.2,.2,.1), vec3(.1), vec3(.3), vec3(.04,.08,.01), vec3(.04,.05,.07), vec3(.03), vec3(.03), vec3(.1,.5,.8), vec3(.1,.1,.2), vec3(.1,.2,.1));
-  const vec3 C1[10] = vec3[10](vec3(.8,.6,.3), vec3(.4,.3,.2), vec3(.9), vec3(.2,.3,.04), vec3(.2,.2,.3), vec3(.2,.1,.07), vec3(.1), vec3(.9,1,1), vec3(.5,.5,.5), vec3(.9,.8,.3));
+  const vec3 C1[10] = vec3[10](vec3(.8,.6,.3), vec3(.4,.3,.2), vec3(.9), vec3(.2,.3,.04), vec3(.2,.2,.3), vec3(.2,.1,.07), vec3(.1), vec3(.9,1,1), vec3(.5), vec3(.9,.8,.3));
   const vec3 CA[10] = vec3[10](vec3(.9,.8,.6), vec3(.5,.2,.3), vec3(1), vec3(.4,.3,.05), vec3(.4,.5,.6), vec3(.8,.6,.2), vec3(.05), vec3(1), vec3(.3,.4,.3), vec3(1,.9,.8));
-  float zL = float(L) * .1 + .07; vec4 n0 = textureLod(uNoise3D, vec3(uv * 2., zL), 0.); vec2 w = uv + (n0.rg - .5) * .1;
-  vec4 n1 = textureLod(uNoise3D, vec3(w * vec2(3, 5), zL + .3), 0.), n2 = textureLod(uNoise3D, vec3(w * 12., zL + .5), 0.);
-  float f1 = n1.r, r1 = n1.b, fn = textureLod(uNoise3D, vec3(uv * 28., zL + .7), 0.).a, fs = sstep(.04, .01, abs(f1 - .5)), cr = sstep(.1, .4, r1), sh = sstep(.7, .9, fn * n2.b), h = r1 * .5 + f1 * .3 + fn * .2, m1 = h, ao = .4 + .6 * cr, rgh = .5, aux = 0.;
+  float zL = float(L) * .1 + .07; vec4 n0 = n3(uv * 2., zL); vec2 w = uv + (n0.rg - .5) * .1;
+  vec4 n1 = n3(w * vec2(3, 5), zL + .3), n2 = n3(w * 12., zL + .5);
+  float f1 = n1.r, r1 = n1.b, fn = n3(uv * 28., zL + .7).a, fs = sstep(.04, .01, abs(f1 - .5)), cr = sstep(.1, .4, r1), sh = sstep(.7, .9, fn * n2.b), h = r1 * .5 + f1 * .3 + fn * .2, m1 = h, ao = .4 + .6 * cr, rgh = .5, aux = 0.;
   if (L == 0 || L == 3 || L == 6 || L == 8) {
     float wv = .5 + .5 * sin((L == 0 ? uv.y * 8. + w.x * 14. : L == 3 ? w.x * 8. + sin(w.y * 19.) * .4 : L == 6 ? w.y * 16. + sin(w.x * 38.) * .8 : w.x * 16. + f1) * TAU);
     aux = L == 0 ? sh : L == 3 ? n1.g * cr : L == 6 ? sat(fs + (1. - cr) * .8) : sstep(.4, .8, f1);
@@ -24,7 +25,7 @@ void main() {
     float p = L == 2 ? sstep(.2, .8, n2.b) : sstep(-.5, .6, sin(w.x * 88. + sin(w.y * 88.) * 3.));
     h = m1 = aux = p * (L == 2 ? .6 + .3 * n2.a : .8 + .1 * sin((w.x + w.y) * 450.)) + fn * .1; ao = .2 + .8 * p; rgh = mix(.7, .2, p);
   } else if (L == 7) {
-    float dm = n0.g * .55 + n1.r * .45, hr = pow(1. - abs(n2.b * 2. - 1.), 12.) * .65, gr = textureLod(uNoise3D, vec3(uv * 56., zL + .2), 0.).a;
+    float dm = n0.g * .55 + n1.r * .45, hr = pow(1. - abs(n2.b * 2. - 1.), 12.) * .65, gr = n3(uv * 56., zL + .2).a;
     aux = sat(dm * .45 + hr * .5 + gr * .25); h = dm * .45 + .22 - hr * .12 + fn * .16 + gr * .12; m1 = aux * .65 + gr * .3; ao = .45 + .55 * dm * (1. - hr * .35); rgh = mix(.06, .28, sat(hr * .55 + fn * .25 + gr * .35));
   } else {
     aux = L == 1 ? sstep(.5, .8, n2.g) * (1. - fs) * .6 : L == 4 ? fs * r1 * .7 : sstep(.5, .8, f1) * sh;

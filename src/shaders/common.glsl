@@ -91,7 +91,7 @@ vec3 getCamera(float t, out vec3 ro, out vec3 ta) {
   if (a <= 1) {
     float z = a == 0 ? mix(-18., 22., sstep(0., 1., u)) : mix(22., 74., u), sw = 1.2 * sin(u * 5.), y = a == 0 ? mix(-8.8, -7.2, sstep(0., .35, u)) - 1.4 * sin(u * PI) : -8. - 4.8 * sstep(.75, 1., u), tz = z + 16.;
     ro = vec3(actX(0, z) + sw, y, z);
-    ta = a == 0 ? mix(vec3(actX(0, tz), -8.6 + 2.4 * sin(u * PI), tz), vec3(ro.x + 2., 2.8, z + 11.), 1. - sstep(.06, .32, u)) : vec3(actX(0, tz) - sw * .4, y - .8 - 5.2 * sstep(.74, 1., u), tz);
+    ta = a == 0 ? mix(vec3(actX(0, tz), -9. + 1.4 * sin(u * PI), tz), vec3(actX(0, tz) + 1.5, -7.2, tz), 1. - sstep(.06, .32, u)) : vec3(actX(0, tz) - sw * .4, y - .8 - 5.2 * sstep(.74, 1., u), tz);
   } else if (a <= 3) {
     float z = mix(a == 2 ? 2. : -4., a == 2 ? 52. : 56., u), sw = (a == 2 ? 3.2 : 1.4) * sin(u * 7.2), wz = a == 2 ? 1e3 : 2e3, tz = z + 16., y = a == 2 ? 1.6 * cos(u * 4.7) - 1.2 : mix(-3.6, 5.2, sstep(.28, 1., u)) + 1.1 * sin(u * 7.8);
     ro = vec3(actX(a, z) + sw, y, wz + z); ta = vec3(actX(a, tz) - sw * .3, a == 2 ? y - .5 + 1.2 * sin(u * PI) : mix(-6.5, .2, sstep(.35, 1., u)), wz + tz); if (a == 2) cg.x = 48.;
@@ -101,8 +101,8 @@ vec3 getCamera(float t, out vec3 ro, out vec3 ta) {
     ta = mix(vec3(-cos(ag) * 3.2, mix(2.5, 1., sstep(0., .75, u)), 3e3 - sin(ag) * 3.2), vec3(0,-3.1,3004), sstep(.82, .96, u));
   } else if (a == 5) {
     float z = mix(4., 52., sstep(0., .92, u)), sw = 2. * sin(u * 6.) * (1. - sstep(.78, 1., u)), tz = z + 16.;
-    ro = vec3(actX(5, z) + sw, mix(mix(-11.2, -7.8, sstep(0., .65, u)), -1.8, sstep(.74, 1., u)), 4e3 + z);
-    ta = mix(vec3(actX(5, tz) - sw * .3, -6.4 + 2.6 * sstep(.45, .85, u), 4e3 + tz), vec3(actX(5, 52.), 5., 4058.), sstep(.78, 1., u)); cg.x = 58.;
+    ro = vec3(actX(5, z) + sw, mix(mix(-11.2, -7.8, sstep(0., .65, u)), -3.5, sstep(.74, 1., u)), 4e3 + z);
+    ta = mix(vec3(actX(5, tz) - sw * .3, -9.6 + 2.6 * sstep(.45, .85, u), 4e3 + tz), vec3(actX(5, 68.), -2.8, 4068.), sstep(.78, 1., u));
   } else {
     float pan = sstep(0., .48, u), z = mix(58., 80., sstep(0., 1., u));
     ro = vec3(2.2 * sin(u * 1.4), 1.85 + 10. * sstep(.02, .65, u), 4e3 + z);

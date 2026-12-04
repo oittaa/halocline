@@ -1,23 +1,19 @@
 /* bake_noise.comp — 256^3 tileable Perlin-Worley + ridge + cellular volume */
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 
-uint tK3(ivec3 p, int pr, uint sl) { ivec3 q = (p + pr) % pr; return pcgHash(uint(q.x) ^ pcgHash(uint(q.y) ^ pcgHash(uint(q.z) + uint(pr) * sl))); }
+vec3 h3p(ivec3 p, int pr, uint sl) { return hash33(uvec3((p + pr) % pr) + uvec3(0, 0, uint(pr) * sl)); }
 float tV3(vec3 u, int pr) {
   vec3 p = u * float(pr), f = fract(p), w = f * f * (3. - 2. * f); ivec3 i = ivec3(floor(p)); float a = 0.;
-  for (int k = 0; k < 8; k++) { ivec3 o = ivec3(k & 1, (k >> 1) & 1, k >> 2); vec3 b = mix(1. - w, w, vec3(o)); a += u01(tK3(i + o, pr, 73u)) * b.x * b.y * b.z; }
+  for (int k = 0; k < 8; k++) { ivec3 o = ivec3(k & 1, (k >> 1) & 1, k >> 2); vec3 b = mix(1. - w, w, vec3(o)); a += h3p(i + o, pr, 73u).x * b.x * b.y * b.z; }
   return a;
 }
 float tW3(vec3 u, int pr) {
   vec3 p = u * float(pr), f = fract(p); ivec3 i = ivec3(floor(p)); float md = 4.;
-  for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-    ivec3 o = ivec3(x, y, z); uint h = tK3(i + o, pr, 193u), h2 = pcgHash(h + 17u);
-    vec3 r = vec3(o) + vec3(u01(h), u01(h2), u01(pcgHash(h2 + 31u))) - f; md = min(md, dot(r, r));
-  }
+  for (int k = 0; k < 27; k++) { ivec3 o = ivec3(k % 3, (k / 3) % 3, k / 9) - 1; vec3 r = vec3(o) + h3p(i + o, pr, 193u) - f; md = min(md, dot(r, r)); }
   return 1. - sat(sqrt(md));
 }
 void main() {
-  ivec3 id = ivec3(gl_GlobalInvocationID); if (any(greaterThanEqual(id, ivec3(256)))) return;
-  vec3 u = (vec3(id) + .5) / 256.;
+  ivec3 id = ivec3(gl_GlobalInvocationID); vec3 u = (vec3(id) + .5) / 256.;
   float fb = .5 * tV3(u, 4) + .25 * tV3(u, 8) + .14 * tV3(u, 16) + .11 * tV3(u, 32), w1 = tW3(u, 5), w2 = tW3(u, 10), w3 = tW3(u, 20);
-  imageStore(imgNoise3D, id, vec4(fb, sat(mix(fb, w1 * .6 + w2 * .2 + w3 * .2, .7)), 1. - abs(w2 * 2. - 1.), .6 * tV3(u, 24) + .4 * w3));
+  imageStore(imgNoise3D, id, vec4(fb, mix(fb, w1 * .6 + (w2 + w3) * .2, .7), 1. - abs(w2 * 2. - 1.), .6 * tV3(u, 24) + .4 * w3));
 }
