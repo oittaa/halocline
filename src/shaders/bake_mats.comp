@@ -1,309 +1,36 @@
-/* bake_mats.comp — Precomputes 8 ultra-detailed 2048x2048 tileable PBR material layers on the GPU
- * at preload (~1.1 s on RTX 4080 SUPER, ~360 MB VRAM with full 10-level mipmaps + 16x anisotropy):
- *   Layer 0: Rippled Coral Sand, fine mineral grains & shell fragments
- *   Layer 1: Eroded Porous Volcanic Reef Limestone & Crustose Coralline Algae
- *   Layer 2: Microscopic Star-Shaped Coral Polyp Calices & Brain-Coral Turing Labyrinths
- *   Layer 3: Giant Kelp (Macrocystis) Bullate Honeycomb Corrugation & Rib Venation
- *   Layer 4: Fractured Columnar Abyssal Basalt & Conchoidal Obsidian Glass + Calcite Veins
- *   Layer 5: Hydrothermal Iron-Sulfide Crust, Stratification & Metallic Pyrite Crystal Clusters
- *   Layer 6: Flow-Folded Ropy Pahoehoe Lava Plates & Razor-Sharp Molten Tectonic Fissures
- *   Layer 7: Sculpted Glacial Ice Ablation Scallops, Crystal Cleavage Planes & Trapped Air Bubbles
- *
- * Pass 0 (pc.p2 < 0.5): Computes albedo (RGB) + AO (A) -> imgMatAlb, and rough (B) + aux (G) + raw height (A) -> imgMatNrm
- * Pass 1 (pc.p2 >= 0.5): Computes exact 3x3 Sobel tangent-space normals (RG) from 2048^2 heightfield -> imgMatNrm! */
+/* bake_mats.comp — True 64K 10-layer 2K/4K GPU PBR Atlas (hardware uNoise3D-accelerated) */
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-#define MAT_SZ 2048
-
-float tHash(ivec2 p, int per, uint seed) {
-  ivec2 q = ((p % per) + per) % per;
-  uint h = pcgHash(uint(q.x) ^ pcgHash(uint(q.y) + seed * 1013u + uint(per) * 97u));
-  return float(h) * (1.0 / 4294967296.0);
-}
-vec2 tHash2(ivec2 p, int per, uint seed) {
-  ivec2 q = ((p % per) + per) % per;
-  uint h = pcgHash(uint(q.x) ^ pcgHash(uint(q.y) + seed * 1619u + uint(per) * 131u));
-  uint h2 = pcgHash(h + 7919u);
-  return vec2(h, h2) * (1.0 / 4294967296.0);
-}
-
-float tVal(vec2 uv, int per, uint seed) {
-  vec2 p = uv * float(per);
-  ivec2 i = ivec2(floor(p));
-  vec2 f = fract(p);
-  vec2 w = f * f * (3.0 - 2.0 * f);
-  float a = tHash(i, per, seed), b = tHash(i + ivec2(1, 0), per, seed);
-  float c = tHash(i + ivec2(0, 1), per, seed), d = tHash(i + ivec2(1, 1), per, seed);
-  return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
-}
-
-float tFbm(vec2 uv, int basePer, int oct, uint seed) {
-  float s = 0.0, a = 0.5;
-  int per = basePer;
-  for (int i = 0; i < oct; i++) {
-    s += a * tVal(uv, per, seed + uint(i) * 37u);
-    per *= 2; a *= 0.5;
-  }
-  return s;
-}
-
-float tRidge(vec2 uv, int basePer, int oct, uint seed) {
-  float s = 0.0, a = 0.5;
-  int per = basePer;
-  for (int i = 0; i < oct; i++) {
-    float n = 1.0 - abs(tVal(uv, per, seed + uint(i) * 53u) * 2.0 - 1.0);
-    s += a * n * n;
-    per *= 2; a *= 0.5;
-  }
-  return s;
-}
-
-/* Tileable 2D Voronoi returning (F1 distance, F2 - F1 edge distance, cell ID hash) */
-vec3 tVoronoi(vec2 uv, int per, uint seed) {
-  vec2 p = uv * float(per);
-  ivec2 i = ivec2(floor(p));
-  vec2 f = fract(p);
-  float d1 = 8.0, d2 = 8.0, cid = 0.0;
-  for (int dy = -1; dy <= 1; dy++)
-  for (int dx = -1; dx <= 1; dx++) {
-    ivec2 o = ivec2(dx, dy);
-    vec2 r = vec2(o) + tHash2(i + o, per, seed) - f;
-    float d = dot(r, r);
-    if (d < d1) {
-      d2 = d1; d1 = d;
-      cid = tHash(i + o, per, seed + 999u);
-    } else if (d < d2) {
-      d2 = d;
-    }
-  }
-  return vec3(sqrt(d1), sqrt(d2) - sqrt(d1), cid);
-}
-
-/* === [OWNER: aurora-optics-designer] === */
-/* Tileable 2D Voronoi also returning local angle to nearest cell center for radial star-polyp septa! */
-vec4 tVoronoiAng(vec2 uv, int per, uint seed) {
-  vec2 p = uv * float(per);
-  ivec2 i = ivec2(floor(p));
-  vec2 f = fract(p);
-  float d1 = 8.0, d2 = 8.0, cid = 0.0;
-  vec2 bestR = vec2(1.0, 0.0);
-  for (int dy = -1; dy <= 1; dy++)
-  for (int dx = -1; dx <= 1; dx++) {
-    ivec2 o = ivec2(dx, dy);
-    vec2 r = vec2(o) + tHash2(i + o, per, seed) - f;
-    float d = dot(r, r);
-    if (d < d1) {
-      d2 = d1; d1 = d;
-      bestR = r;
-      cid = tHash(i + o, per, seed + 999u);
-    } else if (d < d2) {
-      d2 = d;
-    }
-  }
-  return vec4(sqrt(d1), sqrt(d2) - sqrt(d1), atan(bestR.y, abs(bestR.x) < 1e-6 ? 1e-6 : bestR.x), cid);
-}
-
-void evalMat(int layer, vec2 uv, out vec3 alb, out float ao, out float rough, out float aux, out float h) {
-  alb = vec3(0.5);
-  ao = 1.0; rough = 0.6; aux = 0.0; h = 0.5;
-
-  /* Layers 0, 1, 8, 9 are synthesized on CPU by src/tex_synth.h (RAM-Precompute #1). */
-  if (layer == 2) {
-    /* LAYER 2: Microscopic 8-Septum Star Corallite Polyp Calices + Deep Meandroid Brain Coral Channels */
-    vec4 v  = tVoronoiAng(uv, 44, 30u);
-    vec3 v2 = tVoronoi(uv, 144, 34u);
-    float septa = 0.5 + 0.5 * cos(8.0 * v.z + v.w * TAU);
-    float cup = smoothstep(0.06, 0.36, v.x);
-    float rim = smoothstep(0.24, 0.42, v.x) * (1.0 - smoothstep(0.42, 0.58, v.x));
-    float starTeeth = septa * smoothstep(0.08, 0.36, v.x) * (1.0 - smoothstep(0.36, 0.54, v.x));
-    float micro = tFbm(uv, 128, 3, 31u);
-    /* Deeply domain-warped Diploria brain-coral gyri valleys with perpendicular septa ribbing */
-    vec2 buv = uv + vec2(tFbm(uv, 5, 4, 32u) - 0.5, tFbm(uv + 0.41, 5, 4, 33u) - 0.5) * 0.15;
-    float labWave = sin(buv.x * 18.0 * TAU + sin(buv.y * 18.0 * TAU) * 2.6);
-    float lab = smoothstep(-0.55, 0.65, labWave);
-    float fineSept = 0.5 + 0.5 * sin((buv.x + buv.y) * 96.0 * TAU);
-    h = sat(cup * 0.36 + rim * 0.30 + starTeeth * 0.20 + (1.0 - v2.x) * 0.10 + micro * 0.10);
-    alb = vec3(0.36 + 0.46 * cup + 0.26 * rim + 0.16 * starTeeth) * (0.86 + 0.24 * micro);
-    ao  = sat(0.24 + 0.76 * cup * (0.80 + 0.20 * starTeeth));
-    rough = mix(0.64, 0.20, sat(rim * 0.85 + starTeeth * 0.55));
-    aux = sat(lab * (0.86 + 0.14 * fineSept));
-/* === [END OWNER: aurora-optics-designer] === */
-
-  } else if (layer == 3) {
-    // === [OWNER: kelp-specialist] ===
-    /* LAYER 3: Photoreal Giant Kelp (Macrocystis pyrifera) Corrugated Bullate Honeycomb Blisters,
-     * Branching Lateral Venation, Deep Organic Crease AO, Wet Mucilage Specular & Stained-Glass Backlit Membrane */
-    vec2 wuv = uv + vec2(tFbm(uv, 5, 4, 40u) - 0.5, tFbm(uv + 0.23, 5, 4, 41u) - 0.5) * 0.048;
-    /* Bold macro corrugated bullate folds (readable even at 12-18m!) + medium diagonal herringbone pleats */
-    float macroWave = sin((wuv.x * 8.0 + sin(wuv.y * 3.0 * TAU) * 0.42) * TAU);
-    float corr = 0.5 + 0.5 * macroWave;
-    float midPleat = 0.5 + 0.5 * sin((wuv.x * 18.0 + wuv.y * 6.0 + (tFbm(uv, 8, 3, 46u) - 0.5) * 0.85) * TAU);
-    /* Two-scale organic bullate honeycomb blisters: puffed translucent domes framed by thicker reticulated vein walls */
-    vec3 cellMacro = tVoronoi(vec2(wuv.x * 2.0, wuv.y * 2.0), 10, 42u);
-    vec3 cellMicro = tVoronoi(vec2(wuv.x * 2.0, wuv.y * 2.0), 28, 44u);
-    float domeMacro = pow(max(sat(1.0 - cellMacro.x * 1.18), 1e-5), 0.72);
-    float domeMicro = pow(max(sat(1.0 - cellMicro.x * 1.15), 1e-5), 0.80);
-    /* Crisp branching reticulated structural vein walls along Voronoi borders (thicker, darker, opaque!) */
-    float netVein1 = 1.0 - smoothstep(0.015, 0.135, cellMacro.y);
-    float netVein2 = (1.0 - smoothstep(0.012, 0.110, cellMicro.y)) * 0.55;
-    /* Diagonal branching lateral venation ridges + fine longitudinal vascular fibers */
-    float diagVein = pow(max(0.5 + 0.5 * sin((wuv.x * 12.0 + wuv.y * 4.0 + (tFbm(uv, 6, 3, 47u) - 0.5) * 0.65) * TAU), 1e-5), 6.0);
-    float fibers = tRidge(vec2(wuv.x, wuv.y * 4.0), 16, 3, 45u);
-    float cellGrain = tFbm(uv, 128, 3, 43u);
-
-    /* Sculpted 3D heightfield: deep bullate valleys vs puffed wet blister domes & raised structural veins */
-    float blisterH = domeMacro * 0.58 + domeMicro * 0.42;
-    float veinRidge = sat(netVein1 * 0.75 + netVein2 * 0.35 + diagVein * 0.65);
-    h = sat(corr * 0.30 + midPleat * 0.14 + blisterH * 0.34 + veinRidge * 0.12 + fibers * 0.06 + cellGrain * 0.04);
-
-    /* Authentic Monterey Bay Macrocystis pigment: deep forest-olive-umber creases -> lush olive-emerald -> golden-amber domes! */
-    vec3 deepCrease  = vec3(0.042, 0.068, 0.011);
-    vec3 oliveTissue = vec3(0.165, 0.235, 0.028);
-    vec3 amberDome   = vec3(0.410, 0.315, 0.040);
-    vec3 veinCol     = vec3(0.065, 0.092, 0.015);
-    alb = mix(deepCrease, oliveTissue, sat(corr * 0.62 + midPleat * 0.25 + fibers * 0.22));
-    alb = mix(alb, amberDome, sat(blisterH * (0.48 + 0.52 * corr) * 0.88));
-    alb = mix(alb, veinCol, veinRidge * 0.58);
-    alb *= 0.86 + 0.28 * cellGrain;
-
-    /* Strong self-shadowing AO inside bullate valleys & corrugation troughs (eliminates flat paper look!) */
-    ao = sat(0.34 + 0.66 * (corr * 0.44 + blisterH * 0.44 + midPleat * 0.12) * (1.0 - 0.24 * netVein1));
-    /* Glossy wet mucilage specular micro-variation: slick wet domes (0.07) vs slightly satin veins/creases (0.28) */
-    rough = mix(0.28, 0.07, sat(blisterH * 0.62 + corr * 0.38 - veinRidge * 0.35));
-    /* Thin translucent stained-glass membrane mask: BRIGHT inside thin blister pockets, DARK along thick veins! */
-    aux = sat((0.14 + 0.86 * blisterH * (0.55 + 0.45 * corr)) * (1.0 - 0.72 * veinRidge));
-    // === [/OWNER: kelp-specialist] ===
-
-  } else if (layer == 4) {
-    /* LAYER 4: Fractured Abyssal Columnar Basalt & Glassy Obsidian Cleavage + Subtle Calcite Veins */
-    vec2 wuv = uv + vec2(tFbm(uv, 5, 4, 50u), tFbm(uv + 0.6, 5, 4, 51u)) * 0.065;
-    vec3 colV = tVoronoi(wuv, 10, 52u);
-    vec3 subV = tVoronoi(wuv, 28, 53u);
-    float crack1 = smoothstep(0.010, 0.055, colV.y);
-    float crack2 = smoothstep(0.014, 0.065, subV.y);
-    float conch = tRidge(wuv, 14, 5, 54u);
-    float grain = tFbm(uv, 128, 3, 55u);
-    float veinMask = smoothstep(0.55, 0.80, tFbm(uv, 3, 3, 57u));
-    float vein = (1.0 - smoothstep(0.005, 0.018, abs(tFbm(wuv, 4, 5, 56u) - 0.5))) * veinMask;
-    h = (0.32 + 0.28 * colV.z + 0.28 * conch + 0.12 * grain) * (0.35 + 0.65 * crack1) * (0.72 + 0.28 * crack2);
-    vec3 rock = mix(vec3(0.038, 0.050, 0.072), vec3(0.15, 0.18, 0.23), conch * 0.55 + colV.z * 0.3 + grain * 0.15);
-    alb = mix(rock, vec3(0.38, 0.48, 0.56), vein * 0.32) * (0.42 + 0.58 * crack1);
-    ao = (0.28 + 0.72 * crack1) * (0.65 + 0.35 * crack2);
-    rough = mix(0.14, 0.50, grain * 0.6 + (1.0 - crack1) * 0.4);
-    aux = vein;
-
-  } else if (layer == 5) {
-    /* LAYER 5: Hydrothermal Iron-Sulfide Chimney Crust, Volcanic Strata & Clustered Pyrite Seams */
-    vec2 wuv = uv + vec2(tFbm(uv, 5, 4, 60u), tFbm(uv + 0.3, 5, 4, 61u)) * 0.085;
-    float strata = tRidge(vec2(wuv.x * 0.5, wuv.y * 2.2), 6, 5, 62u);
-    float crag = tFbm(wuv, 10, 6, 63u);
-    float patchM = smoothstep(0.56, 0.80, tFbm(wuv, 4, 4, 66u));
-    vec3 pyV = tVoronoi(wuv, 64, 64u);
-    float pyrite = patchM * smoothstep(0.36, 0.08, pyV.x) * step(0.62, pyV.z) * smoothstep(0.45, 0.75, strata);
-    float fine = tFbm(uv, 192, 3, 65u);
-    vec3 crev = tVoronoi(wuv, 18, 67u);
-    float crack = smoothstep(0.012, 0.065, crev.y);
-    h = (strata * 0.46 + crag * 0.34 + fine * 0.14 + pyrite * 0.10) * (0.50 + 0.50 * crack);
-    vec3 soot = mix(vec3(0.032, 0.030, 0.034), vec3(0.16, 0.11, 0.075), strata * 0.65 + fine * 0.35);
-    vec3 rust = vec3(0.30, 0.13, 0.055);
-    vec3 gold = vec3(0.72, 0.52, 0.20);
-    alb = mix(soot, rust, smoothstep(0.54, 0.82, crag) * 0.55) * (0.55 + 0.45 * crack);
-    alb = mix(alb, gold, pyrite * 0.75);
-    ao = (0.34 + 0.66 * crack) * (0.50 + 0.50 * sat(strata * 0.7 + crag * 0.4));
-    rough = mix(0.68, 0.16, pyrite);
-    aux = pyrite;
-
-  } else if (layer == 6) {
-    /* LAYER 6: Organic Flow-Folded Ropy Pahoehoe Basalt Plates & Irregular Molten Lava Veins (NO uniform grid!) */
-    vec2 flow1 = vec2(tFbm(uv, 3, 4, 70u), tFbm(uv + 0.43, 3, 4, 71u)) * 0.24;
-    vec2 fuv = uv + flow1;
-    /* Large organic cooled basalt crust islands vs sheared molten channels */
-    float island = smoothstep(0.32, 0.68, tFbm(fuv, 3, 5, 75u));
-    float shear1 = 1.0 - smoothstep(0.008, 0.052, abs(tFbm(fuv, 4, 5, 76u) - 0.5));
-    float shear2 = 1.0 - smoothstep(0.006, 0.034, abs(tFbm(fuv + 0.31, 8, 4, 77u) - 0.5));
-    vec3 plates = tVoronoi(fuv, 6, 72u);
-    float plateEdge = (1.0 - smoothstep(0.008, 0.060, plates.y)) * (1.0 - island * 0.68);
-    /* Swirling ropy folded pahoehoe skin wrinkles across cooled obsidian crust */
-    float rope = 0.5 + 0.5 * sin((fuv.y * 16.0 + sin(fuv.x * 6.0 * TAU) * 0.85) * TAU);
-    float ves = tFbm(uv, 128, 3, 74u);
-    float crackHeat = sat(shear1 * 0.95 + plateEdge * 0.75 + shear2 * 0.45 * (1.0 - island * 0.5));
-    h = (1.0 - crackHeat * 0.85) * (0.40 + 0.36 * rope + 0.14 * island + 0.10 * ves);
-    alb = mix(vec3(0.030, 0.033, 0.042), vec3(0.11, 0.10, 0.098), rope * 0.55 + ves * 0.45);
-    ao = 0.22 + 0.78 * (1.0 - crackHeat * 0.75);
-    rough = mix(0.15, 0.50, ves * 0.65 + rope * 0.35);
-    aux = crackHeat;
-
-  } else {
-    /* === [OWNER: aurora-optics-designer] === */
-    /* LAYER 7: Conchoidal Glacial Ice Ablation Scallops, Razor Hairline Cleavage Webs & Trapped Air-Bubble Trails */
-    vec2 wuv = uv + vec2(tFbm(uv, 4, 4, 80u) - 0.5, tFbm(uv + 0.25, 4, 4, 81u) - 0.5) * 0.085;
-    /* Smooth concave melt-ablation hollows separated by crisp glassy ridges */
-    vec3 scal1 = tVoronoi(wuv, 7, 82u);
-    vec3 scal2 = tVoronoi(wuv, 18, 87u);
-    float dimple = pow(sat(scal1.x), 1.35) * 0.66 + pow(sat(scal2.x), 1.40) * 0.34;
-    /* Razor-thin crystalline internal stress-fracture hairline cleavage planes (NO chunky dark outlines!) */
-    vec3 frac1 = tVoronoi(wuv, 11, 83u);
-    vec3 frac2 = tVoronoi(uv, 28, 84u);
-    float hair1 = exp(-frac1.y * 135.0);
-    float hair2 = exp(-frac2.y * 110.0) * 0.65;
-    /* Fine diagonal crystal cleavage striations across facets */
-    float stria = 0.5 + 0.5 * sin((wuv.x * 16.0 + wuv.y * 10.0 + frac1.z * 6.0) * TAU);
-    /* Stretched entrained glacial air-bubble columns */
-    vec3 bub = tVoronoi(vec2(uv.x * 2.0, uv.y), 96, 85u);
-    float bubble = smoothstep(0.20, 0.04, bub.x) * step(0.72, bub.z);
-    float frost = tFbm(uv, 96, 4, 86u);
-    h = sat(dimple * 0.60 + (1.0 - hair1 * 0.55) * 0.20 + stria * 0.08 + frost * 0.09 + bubble * 0.03);
-    float glint = sat(hair1 * 0.95 + hair2 * 0.55 + bubble * 0.60 + smoothstep(0.68, 0.96, dimple) * 0.25);
-    alb = mix(vec3(0.14, 0.50, 0.82), vec3(0.92, 0.98, 1.0), sat(glint * 0.78 + frost * 0.16));
-    ao  = sat(0.42 + 0.58 * dimple * (0.85 + 0.15 * stria));
-    rough = mix(0.035, 0.30, sat(hair1 * 0.50 + frost * 0.42 + bubble * 0.25));
-    aux = glint;
-    /* === [END OWNER: aurora-optics-designer] === */
-  }
-}
-
 void main() {
-  ivec3 id = ivec3(gl_GlobalInvocationID);
-  if (id.x >= MAT_SZ || id.y >= MAT_SZ || id.z >= 8) return;
-  // === [OWNER: atlas-reef-specialist] ===
-  /* Layers 0 & 1 (plus new Layers 8 & 9) are synthesized on 16 CPU threads in RAM by src/tex_synth.h! */
-  if (id.z == 0 || id.z == 1) return;
-  // === [/OWNER: atlas-reef-specialist] ===
-  vec2 uv = (vec2(id.xy) + 0.5) / float(MAT_SZ);
-  int layer = id.z;
-  if (layer < 2) return;
-
-  if (pc.p2 < 0.5) {
-    /* PASS 0: Bake height (R), aux (G), rough (B) temporarily into imgMatAlb (race-free source for Pass 1!) */
-    vec3 alb; float ao, rough, aux, h;
-    evalMat(layer, uv, alb, ao, rough, aux, h);
-    imageStore(imgMatAlb, id, vec4(sat(h), sat(aux), sat(rough), 1.0));
-  } else if (pc.p2 < 1.5) {
-    /* PASS 1: 100% Race-Free 3x3 Sobel normal map reading ONLY imgMatAlb -> writing ONLY imgMatNrm */
-    ivec2 p = id.xy;
-    int m = MAT_SZ - 1;
-    float tl = imageLoad(imgMatAlb, ivec3((p.x - 1) & m, (p.y - 1) & m, layer)).r;
-    float tc = imageLoad(imgMatAlb, ivec3( p.x      & m, (p.y - 1) & m, layer)).r;
-    float tr = imageLoad(imgMatAlb, ivec3((p.x + 1) & m, (p.y - 1) & m, layer)).r;
-    float ml = imageLoad(imgMatAlb, ivec3((p.x - 1) & m,  p.y      & m, layer)).r;
-    float mr = imageLoad(imgMatAlb, ivec3((p.x + 1) & m,  p.y      & m, layer)).r;
-    float bl = imageLoad(imgMatAlb, ivec3((p.x - 1) & m, (p.y + 1) & m, layer)).r;
-    float bc = imageLoad(imgMatAlb, ivec3( p.x      & m, (p.y + 1) & m, layer)).r;
-    float br = imageLoad(imgMatAlb, ivec3((p.x + 1) & m, (p.y + 1) & m, layer)).r;
-
-    float dx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
-    float dy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
-    // === [OWNER: kelp-specialist] ===
-    float strength = (layer == 0) ? 2.6 : ((layer == 3) ? 4.8 : 4.4);
-    // === [/OWNER: kelp-specialist] ===
-    vec3 n = normalize(vec3(-dx * strength, -dy * strength, 1.0));
-    vec4 cur = imageLoad(imgMatAlb, id);
-    /* Final uMatNrm: R=nx*0.5+0.5, G=ny*0.5+0.5, B=rough, A=auxMask */
-    imageStore(imgMatNrm, id, vec4(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, cur.b, cur.g));
-  } else {
-    /* PASS 2: Write final 2048x2048 Albedo (RGB) + AO (A) into imgMatAlb */
-    vec3 alb; float ao, rough, aux, h;
-    evalMat(layer, uv, alb, ao, rough, aux, h);
-    imageStore(imgMatAlb, id, vec4(sat3(alb), sat(ao)));
+  ivec3 id = ivec3(gl_GlobalInvocationID), ms = imageSize(imgMatAlb); if (any(greaterThanEqual(id, ms))) return;
+  vec2 uv = (vec2(id.xy) + .5) / float(ms.x); int L = id.z;
+  if (pc.p2 > .5 && pc.p2 < 1.5) {
+    int m = ms.x - 1; float dx = 0., dy = 0.;
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { float s = imageLoad(imgMatAlb, ivec3((id.x + i) & m, (id.y + j) & m, L)).r; dx += s * float(i); dy += s * float(j); }
+    vec4 c = imageLoad(imgMatAlb, id); imageStore(imgMatNrm, id, vec4(normalize(vec3(-dx * 2.5, -dy * 2.5, 1)).xy * .5 + .5, c.b, c.g)); return;
   }
+  const vec3 C0[10] = vec3[10](vec3(.2,.2,.1), vec3(.1), vec3(.3), vec3(.04,.08,.01), vec3(.04,.05,.07), vec3(.03), vec3(.03), vec3(.1,.5,.8), vec3(.1,.1,.2), vec3(.1,.2,.1));
+  const vec3 C1[10] = vec3[10](vec3(.8,.6,.3), vec3(.4,.3,.2), vec3(.9), vec3(.2,.3,.04), vec3(.2,.2,.3), vec3(.2,.1,.07), vec3(.1), vec3(.9,1,1), vec3(.5,.5,.5), vec3(.9,.8,.3));
+  const vec3 CA[10] = vec3[10](vec3(.9,.8,.6), vec3(.5,.2,.3), vec3(1), vec3(.4,.3,.05), vec3(.4,.5,.6), vec3(.8,.6,.2), vec3(.05), vec3(1), vec3(.3,.4,.3), vec3(1,.9,.8));
+  float zL = float(L) * .1 + .07; vec4 n0 = textureLod(uNoise3D, vec3(uv * 2., zL), 0.); vec2 w = uv + (n0.rg - .5) * .1;
+  vec4 n1 = textureLod(uNoise3D, vec3(w * vec2(3, 5), zL + .3), 0.), n2 = textureLod(uNoise3D, vec3(w * 12., zL + .5), 0.);
+  float f1 = n1.r, r1 = n1.b, fn = textureLod(uNoise3D, vec3(uv * 28., zL + .7), 0.).a, fs = sstep(.04, .01, abs(f1 - .5)), cr = sstep(.1, .4, r1), sh = sstep(.7, .9, fn * n2.b), h = r1 * .5 + f1 * .3 + fn * .2, m1 = h, ao = .4 + .6 * cr, rgh = .5, aux = 0.;
+  if (L == 0 || L == 3 || L == 6 || L == 8) {
+    float wv = .5 + .5 * sin((L == 0 ? uv.y * 8. + w.x * 14. : L == 3 ? w.x * 8. + sin(w.y * 19.) * .4 : L == 6 ? w.y * 16. + sin(w.x * 38.) * .8 : w.x * 16. + f1) * TAU);
+    aux = L == 0 ? sh : L == 3 ? n1.g * cr : L == 6 ? sat(fs + (1. - cr) * .8) : sstep(.4, .8, f1);
+    m1 = L == 8 ? (r1 + f1) * .5 : wv; h = L == 6 ? (1. - aux * .8) * (.5 + .3 * wv + .1 * fn) : wv * .5 + aux * .2 + r1 * .2 + fn * .1;
+    ao = L == 6 ? 1. - aux * .7 : .4 + .6 * h; rgh = mix(L == 0 ? .8 : L == 3 ? .3 : .5, L == 0 ? .2 : .1, L == 6 ? 1. - fn : aux);
+  } else if (L == 2 || L == 9) {
+    float p = L == 2 ? sstep(.2, .8, n2.b) : sstep(-.5, .6, sin(w.x * 88. + sin(w.y * 88.) * 3.));
+    h = m1 = aux = p * (L == 2 ? .6 + .3 * n2.a : .8 + .1 * sin((w.x + w.y) * 450.)) + fn * .1; ao = .2 + .8 * p; rgh = mix(.7, .2, p);
+  } else if (L == 7) {
+    float dm = n0.g * .55 + n1.r * .45, hr = pow(1. - abs(n2.b * 2. - 1.), 12.) * .65, gr = textureLod(uNoise3D, vec3(uv * 56., zL + .2), 0.).a;
+    aux = sat(dm * .45 + hr * .5 + gr * .25); h = dm * .45 + .22 - hr * .12 + fn * .16 + gr * .12; m1 = aux * .65 + gr * .3; ao = .45 + .55 * dm * (1. - hr * .35); rgh = mix(.06, .28, sat(hr * .55 + fn * .25 + gr * .35));
+  } else {
+    aux = L == 1 ? sstep(.5, .8, n2.g) * (1. - fs) * .6 : L == 4 ? fs * r1 * .7 : sstep(.5, .8, f1) * sh;
+    h = L == 1 ? h * (1. - .6 * fs) : (L == 4 ? .4 + .3 * (n1.g + r1) : h + aux * .1) * ao;
+    ao = L == 1 ? 1. - .6 * fs : ao; rgh = mix(L == 1 ? .8 : .6, L == 1 ? .3 : .1, L == 4 ? 1. - fn : aux);
+  }
+  vec3 alb = mix(mix(C0[L], C1[L], sat(m1)), CA[L], sat(aux * (L == 2 || L == 7 ? 0. : .8))) * (.8 + .3 * fn) * (L == 4 || L == 5 ? ao : 1.);
+  imageStore(imgMatAlb, id, pc.p2 < .5 ? vec4(sat(h), sat(aux), sat(rgh), 1) : vec4(sat3(alb), sat(ao)));
 }

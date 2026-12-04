@@ -1,8 +1,8 @@
 /* main.c — HALOCLINE: Abyssal Odyssey 64k Intro
  * Linux x86-64 / Ubuntu 26.04 / Vulkan 1.4 / Hardware RT (VK_KHR_ray_query)
- * + Online-Trained Tensor Core Neural Radiance Cache (VK_NV_cooperative_vector)
- * + Runtime GLSL compilation (libshaderc.so.1) + Palatino SDF titles (libfreetype.so.6)
- * + Studio-grade 128 BPM Cinematic Melodic Techno softsynth (OpenMP). */
+ * + Online-Trained Tensor Core Neural Radiance Cache (VK_NV_cooperative_vector, gated by HALOCLINE_USE_NRC)
+ * + 4096^2 x 10-layer PBR Atlas + 1024^2 Live Photon-Splatted Chromatic Caustics
+ * + Runtime GLSL compilation (libshaderc.so.1) + Palatino SDF titles (libfreetype.so.6). */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,7 +11,19 @@
 #include <math.h>
 #include <unistd.h>
 #include <pthread.h>
+#ifdef _OPENMP
 #include <omp.h>
+#endif
+
+#ifndef HALOCLINE_USE_NRC
+#define HALOCLINE_USE_NRC 1
+#endif
+#ifndef HALOCLINE_NO_TEX_SYNTH
+#define HALOCLINE_NO_TEX_SYNTH 1
+#endif
+#ifndef HALOCLINE_NO_FLUID_SIM
+#define HALOCLINE_NO_FLUID_SIM 1
+#endif
 
 #include "score.h"
 #include "vk_loader.h"
@@ -19,13 +31,13 @@
 #include "shader_rt.h"
 #include "mesh_gen.h"
 #include "nrc.h"
-// === [OWNER: fluid-magma-specialist] ===
+#if !HALOCLINE_NO_FLUID_SIM
 #include "fluid_sim.h"
-// === [/OWNER: fluid-magma-specialist] ===
+#endif
 #include "devtools.h"
-/* === [OWNER: atlas-reef-specialist] === */
+#if !HALOCLINE_NO_TEX_SYNTH
 #include "tex_synth.h"
-/* === [/OWNER: atlas-reef-specialist] === */
+#endif
 
 /* ---- Core Vulkan state ---- */
 static VkInstance g_inst;
@@ -37,21 +49,26 @@ static VkPhysicalDeviceMemoryProperties g_memp;
 static VkPhysicalDeviceProperties g_gpup;
 static VkCommandPool g_cpool;
 static VkDescriptorPool g_dpool;
-static VkCommandBuffer g_cmd;
+static VkCommandBuffer g_cmds[2]; /* [0]=main frame, [1]=reusable oneshot */
+#define g_cmd    (g_cmds[0])
+#define g_cmd_ot (g_cmds[1])
 static VkFence g_fence, g_fence_ot;
 static VkSemaphore g_sem_acq, g_sem_done[8];
 static VkSurfaceKHR g_surf;
 static VkSwapchainKHR g_swc;
 static uint32_t g_nsc;
 static VkImage g_sci[8];
+#ifdef HALOCLINE_DEV
 static VkFormat g_sc_fmt = VK_FORMAT_B8G8R8A8_UNORM;
+#else
+#define g_sc_fmt VK_FORMAT_B8G8R8A8_UNORM
+#endif
 static VkQueryPool g_qpool;
 static VkSampler g_smp_rep, g_smp_clamp;
-// === [OWNER: fluid-magma-specialist] ===
-static VkSampler g_smp_plume; /* CLAMP_TO_EDGE in X/Z, REPEAT in Y for 1-tap seamless vertical Navier-Stokes advection */
-// === [/OWNER: fluid-magma-specialist] ===
+#if !HALOCLINE_NO_FLUID_SIM
+static VkSampler g_smp_plume;
+#endif
 
-/* ---- Images & buffers ---- */
 typedef struct {
   VkImage i; VkImageView v, v_mip0; VkDeviceMemory m;
   uint32_t w, h, d, layers, mips; VkFormat fmt;
@@ -66,67 +83,76 @@ typedef struct {
 static VkBuf g_staging;
 #define STAGING_SZ (64u << 20)
 
-/* Static baked assets */
-static VkImg g_noise3d, g_plume3d, g_caustic, g_worldmap, g_fontsdf, g_mat_alb, g_mat_nrm;
-// === [OWNER: fluid-magma-specialist] ===
-static VkImg g_fluid3d;
-// === [/OWNER: fluid-magma-specialist] ===
+/* Static baked assets (indexed array for table-driven preload allocation!) */
+enum {
+  IMG_NOISE3D = 0, IMG_PLUME3D, IMG_CAUSTIC, IMG_MAT_ALB, IMG_MAT_NRM,
+#if !HALOCLINE_NO_FLUID_SIM
+  IMG_FLUID3D,
+#endif
+  IMG_STATIC_CNT
+};
+static VkImg g_simg[IMG_STATIC_CNT], g_fontsdf;
+#define g_noise3d  (g_simg[IMG_NOISE3D])
+#define g_plume3d  (g_simg[IMG_PLUME3D])
+#define g_caustic  (g_simg[IMG_CAUSTIC])
+#define g_mat_alb  (g_simg[IMG_MAT_ALB])
+#define g_mat_nrm  (g_simg[IMG_MAT_NRM])
+#if !HALOCLINE_NO_FLUID_SIM
+#define g_fluid3d  (g_simg[IMG_FLUID3D])
+#endif
+
 static VkBuf g_geo_vert, g_geo_idx, g_mesh_range, g_dyn_inst, g_boids, g_caust_accum, g_sync_buf;
 static VkBuf g_static_inst_buf;
 static VkAcc g_blas[MESH_COUNT], g_tlas_static, g_tlas_dyn;
 
-#define N_DYN_MAX 16384u
-#define CAUST_SZ  512u
-#define MAT_SZ    2048u
-/* === [OWNER: atlas-reef-specialist] === */
-#define MAT_LAYERS 10u /* 0-7 + Layer 8 (Wet Cenote Travertine) + Layer 9 (Grey-Scott RD Brain Coral) */
-/* === [/OWNER: atlas-reef-specialist] === */
-#define MAT_MIPS  11u
-#define N_ACTS    7
+#define N_DYN_MAX  16384u
+#define CAUST_SZ   1024u  /* 4x sharper live photon-splatted underwater caustics */
+#define MAT_SZ     4096u  /* 4x sharper 4K PBR texture atlas (~1.79 GB VRAM w/ 13 mips) */
+#define MAT_LAYERS 10u
+#define MAT_MIPS   13u
+#define N_ACTS     7
 
 /* Per-resolution render targets */
-static uint32_t g_fw = 1920, g_fh = 1080, g_taa_mips = 1;
-static VkImg g_scene_img, g_aux_img, g_hist[2], g_bloom_img, g_final_img, g_final16_img;
+static uint32_t g_fw, g_fh, g_taa_mips;
+static VkImg g_rt[7]; /* 0:scene 1:aux 2:hist0 3:hist1 4:bloom 5:final 6:final16 */
+#define g_scene_img   (g_rt[0])
+#define g_aux_img     (g_rt[1])
+#define g_hist        (g_rt + 2)
+#define g_bloom_img   (g_rt[4])
+#define g_final_img   (g_rt[5])
+#define g_final16_img (g_rt[6])
 static int g_hcur = 0;
 
-/* Unified pipeline & descriptor sets (ping-pong [0]/[1] for TAA history) */
 enum {
-  SH_BAKE_NOISE = 0,
-  SH_BAKE_CAUSTIC,
-  SH_BAKE_WORLD,
-  SH_BAKE_MATS,
-  SH_SIM_BOIDS,
-  SH_SCENE,
-  SH_TAA,
-  SH_DOF_BLOOM,
-  SH_POST,
-  SH_NRC_TRAIN,
-  SH_NRC_ADAM,
-  SH_COUNT
+  SH_BAKE_NOISE = 0, SH_BAKE_CAUSTIC, SH_BAKE_WORLD, SH_BAKE_MATS,
+  SH_SIM_BOIDS, SH_SCENE, SH_TAA, SH_DOF_BLOOM, SH_POST,
+  SH_NRC_TRAIN, SH_NRC_ADAM, SH_COUNT
 };
-static const char *SH_FILES[SH_COUNT] = {
+#ifdef HALOCLINE_DEV
+static const char *const SH_FILES[SH_COUNT] = {
   "bake_noise.comp", "bake_caustic.comp", "bake_world.comp", "bake_mats.comp",
   "sim_boids.comp", "scene.comp", "taa.comp", "dof_bloom.comp", "post.comp",
   "nrc_train.comp", "nrc_adam.comp"
 };
+#endif
 
 static VkDescriptorSetLayout g_dsl;
 static VkPipelineLayout g_pl;
 static VkDescriptorSet g_ds[2];
-// === [OWNER: fluid-magma-specialist] ===
-static VkDescriptorSet g_ds_magma[2]; /* identical to g_ds except binding 1 = real 3D Navier-Stokes g_fluid3d (Act 3 ONLY!) */
-// === [/OWNER: fluid-magma-specialist] ===
+#if !HALOCLINE_NO_FLUID_SIM
+static VkDescriptorSet g_ds_magma[2];
+#endif
 static VkPipeline g_pipes[9];
 
-/* Sync buffer layout:
- * [0 .. 12*18000-1]: float sync[SYNC_CH][NSYNC] (216000 floats = 864000 bytes)
- * [216000 .. 216005]: uint32 lo/hi of 3 dynamic BLAS addresses (fish, manta, crystal)
- * [216008 .. 216015]: uint32 dev counters (nan_cnt, inf_cnt, luma_sum_lo, luma_sum_hi, ...)
- * [216032 .. 216127]: float g_vent_mouths[24][4] (exact world-space chimney orifice xyz + radius) */
+/* Unified 36-binding kind table shared by descriptor layout creation & updates:
+ * 1=CIS_rep, 2=CIS_clamp, 3=IMG, 4=BUF, 5=AS0, 6=AS1 */
+static const uint8_t DESC_KIND[36] = {
+  1,1,1,2,2, 5,6, 4,4,4,4,4,4, 3,3,3,3,3,3, 2,2,3,2,3,2,3,3, 4,4,4,4,4, 1,1,3,3
+};
+
 #define SYNC_HDR_FLOATS (SYNC_CH * NSYNC)
 #define SYNC_BUF_UINTS  (SYNC_HDR_FLOATS + 160u)
 
-/* Push constants (128 bytes exact, matches common.glsl) */
 typedef struct {
   float time, prev_time;
   uint32_t w, h, out_w, out_h, frame, flags;
@@ -137,75 +163,52 @@ typedef struct {
   uint32_t pad[10];
 } PushC;
 
-/* Per-act supersampling scale chosen by probe_acts() */
-static float g_act_scale[N_ACTS] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-static float g_cur_scale = 1.0f;
-static uint32_t g_frame_idx = 0;
-static float g_prev_time = -10.0f;
-static int g_prev_act = -1;
-static double g_gpu_ms = 0.0;
+static float g_act_scale[N_ACTS], g_cur_scale, g_prev_time;
+static uint32_t g_frame_idx;
+static int g_prev_act;
+static double g_gpu_ms;
 
-/* ---- Vulkan helpers ---- */
+static uint32_t g_kelp_rest_off = 0, g_kelp_anim_v_total = 0;
+static const uint8_t ANIM_MESHES[17] = {
+  MESH_KELP0, MESH_KELP1, MESH_KELP2, MESH_KELP3, MESH_REEF_SEAFAN, MESH_REEF_SEAFAN1,
+  MESH_DYN_NARWHAL, MESH_DYN_NARWHAL1, MESH_DYN_NARWHAL2,
+  MESH_SEA_FAN, MESH_SEA_FAN1, MESH_GLASS_SPONGE, MESH_GLASS_SPONGE1,
+  MESH_DYN_BIRD, MESH_DYN_BIRD1, MESH_DYN_BIRD2, MESH_DYN_BIRD3
+};
+
+static int is_anim_blas(int mesh_id) {
+  for (int i = 0; i < 17; i++) if (ANIM_MESHES[i] == mesh_id) return 1;
+  return 0;
+}
+
+/* ---- Compact Vulkan helpers ---- */
 static uint32_t find_mem(uint32_t bits, VkMemoryPropertyFlags want) {
   for (uint32_t i = 0; i < g_memp.memoryTypeCount; i++)
     if (((bits >> i) & 1u) && (g_memp.memoryTypes[i].propertyFlags & want) == want) return i;
   _exit(1);
 }
 
-static VkBuf vk_mkbuf(VkDeviceSize sz, int host) {
-  VkBuf B; memset(&B, 0, sizeof B);
-  B.sz = sz = (sz + 255u) & ~(VkDeviceSize)255u;
-  VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, 0, 0, sz,
-    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
-    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
-    VK_SHARING_MODE_EXCLUSIVE };
-  VCK(vkCreateBuffer(g_dev, &bi, 0, &B.b));
-  VkMemoryRequirements r; vkGetBufferMemoryRequirements(g_dev, B.b, &r);
-  VkMemoryAllocateFlagsInfo fi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, 0, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0 };
-  VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &fi, r.size,
-    find_mem(r.memoryTypeBits, host ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) };
-  VCK(vkAllocateMemory(g_dev, &ai, 0, &B.m));
-  VCK(vkBindBufferMemory(g_dev, B.b, B.m, 0));
-  if (host) VCK(vkMapMemory(g_dev, B.m, 0, sz, 0, &B.map));
-  VkBufferDeviceAddressInfo dai = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, 0, B.b };
-  B.addr = vkGetBufferDeviceAddress(g_dev, &dai);
-  return B;
-}
-
-static VkCommandBuffer vk_oneshot_begin(void) {
-  VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 0, g_cpool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 };
-  VkCommandBuffer c; VCK(vkAllocateCommandBuffers(g_dev, &ai, &c));
-  VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+static void vk_begin_cmd(VkCommandBuffer c) {
+  static const VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
   VCK(vkBeginCommandBuffer(c, &bi));
-  return c;
 }
 
-static void vk_oneshot_end(VkCommandBuffer c) {
+static void vk_submit_wait(VkCommandBuffer c, VkFence f) {
   VCK(vkEndCommandBuffer(c));
+  VCK(vkResetFences(g_dev, 1, &f));
   VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, 1, &c };
-  VCK(vkResetFences(g_dev, 1, &g_fence_ot));
-  VCK(vkQueueSubmit(g_queue, 1, &si, g_fence_ot));
-  VCK(vkWaitForFences(g_dev, 1, &g_fence_ot, 1, ~0ull));
-  vkFreeCommandBuffers(g_dev, g_cpool, 1, &c);
+  VCK(vkQueueSubmit(g_queue, 1, &si, f));
+  VCK(vkWaitForFences(g_dev, 1, &f, 1, ~0ull));
 }
+
+static VkCommandBuffer vk_oneshot_begin(void) { vk_begin_cmd(g_cmd_ot); return g_cmd_ot; }
+static void vk_oneshot_end(VkCommandBuffer c) { vk_submit_wait(c, g_fence_ot); }
 
 static void vk_barrier_all(VkCommandBuffer c) {
-  VkMemoryBarrier2 mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, 0,
+  static const VkMemoryBarrier2 mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, 0,
     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT };
-  VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, 0, 0, 1, &mb };
-  vkCmdPipelineBarrier2(c, &di);
-}
-
-static void vk_barrier_compute(VkCommandBuffer c) {
-  VkMemoryBarrier2 mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, 0,
-    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-    VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
-    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-    VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR };
-  VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, 0, 0, 1, &mb };
+  static const VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, 0, 0, 1, &mb };
   vkCmdPipelineBarrier2(c, &di);
 }
 
@@ -218,11 +221,33 @@ static void img_bar(VkCommandBuffer c, VkImage img, VkImageLayout oldL, VkImageL
   VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, 0, 0, 0, 0, 0, 0, 1, &b };
   vkCmdPipelineBarrier2(c, &di);
 }
+static void img_bar1(VkCommandBuffer c, VkImage img, VkImageLayout o, VkImageLayout n) { img_bar(c, img, o, n, 0, 1); }
+
+static VkBuf vk_mkbuf(VkDeviceSize sz, int host) {
+  VkBuf B = {0};
+  B.sz = sz = (sz + 255u) & ~(VkDeviceSize)255u;
+  VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, 0, 0, sz,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+    VK_SHARING_MODE_EXCLUSIVE };
+  VCK(vkCreateBuffer(g_dev, &bi, 0, &B.b));
+  VkMemoryRequirements r; vkGetBufferMemoryRequirements(g_dev, B.b, &r);
+  static const VkMemoryAllocateFlagsInfo fi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, 0, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0 };
+  VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &fi, r.size,
+    find_mem(r.memoryTypeBits, host ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) };
+  VCK(vkAllocateMemory(g_dev, &ai, 0, &B.m));
+  VCK(vkBindBufferMemory(g_dev, B.b, B.m, 0));
+  if (host) VCK(vkMapMemory(g_dev, B.m, 0, sz, 0, &B.map));
+  VkBufferDeviceAddressInfo dai = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, 0, B.b };
+  B.addr = vkGetBufferDeviceAddress(g_dev, &dai);
+  return B;
+}
 
 static void vk_upload(VkBuf *dst, const void *src, VkDeviceSize sz) {
   const uint8_t *p = (const uint8_t *)src;
-  VkDeviceSize off = 0;
-  while (sz) {
+  for (VkDeviceSize off = 0; sz; ) {
     VkDeviceSize n = sz < STAGING_SZ ? sz : STAGING_SZ;
     memcpy(g_staging.map, p, (size_t)n);
     VkCommandBuffer c = vk_oneshot_begin();
@@ -240,8 +265,7 @@ static void vk_zero(VkBuf *dst) {
 }
 
 static VkImg vk_mkimg_ex(uint32_t w, uint32_t h, uint32_t d, uint32_t layers, VkFormat fmt, uint32_t mips, VkImageUsageFlags usage) {
-  VkImg I; memset(&I, 0, sizeof I);
-  I.w = w; I.h = h; I.d = d; I.layers = layers; I.mips = mips; I.fmt = fmt;
+  VkImg I = { .w = w, .h = h, .d = d, .layers = layers, .mips = mips, .fmt = fmt };
   VkImageType it = d > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
   VkImageViewType ivt = d > 1 ? VK_IMAGE_VIEW_TYPE_3D : (layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D);
   VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, 0, 0, it, fmt, { w, h, d }, mips, layers,
@@ -260,20 +284,19 @@ static VkImg vk_mkimg_ex(uint32_t w, uint32_t h, uint32_t d, uint32_t layers, Vk
   vk_oneshot_end(c);
   return I;
 }
-#define vk_mkimg(w,h,d,fmt,mips,u)     vk_mkimg_ex(w,h,d,1,fmt,mips,u)
-#define vk_mkimg_arr(w,h,l,fmt,mips,u) vk_mkimg_ex(w,h,1,l,fmt,mips,u)
+#define vk_mkimg(w,h,d,fmt,mips,u) vk_mkimg_ex(w,h,d,1,fmt,mips,u)
 
-static void vk_freeimg(VkImg *I) {
-  if (!I->i) return;
-  if (I->v_mip0) vkDestroyImageView(g_dev, I->v_mip0, 0);
-  vkDestroyImageView(g_dev, I->v, 0);
-  vkDestroyImage(g_dev, I->i, 0);
-  vkFreeMemory(g_dev, I->m, 0);
-  memset(I, 0, sizeof *I);
+static void vk_upload_img(VkImg *I, const void *src, size_t bytes) {
+  memcpy(g_staging.map, src, bytes);
+  VkCommandBuffer c = vk_oneshot_begin();
+  img_bar1(c, I->i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  VkBufferImageCopy cp = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { I->w, I->h, I->d } };
+  vkCmdCopyBufferToImage(c, g_staging.b, I->i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+  img_bar1(c, I->i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+  vk_oneshot_end(c);
 }
 
 static void gen_mips(VkCommandBuffer c, VkImg *I) {
-  if (I->mips <= 1) return;
   uint32_t nl = I->layers ? I->layers : 1u;
   int32_t mw = (int32_t)I->w, mh = (int32_t)I->h;
   for (uint32_t m = 1; m < I->mips; m++) {
@@ -291,253 +314,162 @@ static void gen_mips(VkCommandBuffer c, VkImg *I) {
   }
 }
 
-/* === [OWNER: atlas-reef-specialist] === */
-/* Upload a CPU-synthesized 2048x2048 PBR layer (16 MB alb + 16 MB nrm = 32 MB <= 64 MB staging) into VRAM */
+#if !HALOCLINE_NO_TEX_SYNTH
+/* Legacy CPU tex_synth.h hook (removed when HALOCLINE_NO_TEX_SYNTH is set in Phase 2).
+ * Uploads 2048^2 CPU layers safely into our 4096^2 PBR atlas via mip1 -> mip0 linear blit. */
 static void upload_mat_layer_2k(int layer, const uint8_t *alb, const uint8_t *nrm) {
-  VkDeviceSize bytes = (VkDeviceSize)MAT_SZ * (VkDeviceSize)MAT_SZ * 4u;
+  VkDeviceSize bytes = (VkDeviceSize)TS_SZ * (VkDeviceSize)TS_SZ * 4u;
   memcpy((uint8_t *)g_staging.map,         alb, (size_t)bytes);
   memcpy((uint8_t *)g_staging.map + bytes, nrm, (size_t)bytes);
   VkCommandBuffer c = vk_oneshot_begin();
-  img_bar(c, g_mat_alb.i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 1);
-  img_bar(c, g_mat_nrm.i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 1);
-  VkBufferImageCopy ca = { 0,     0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, (uint32_t)layer, 1 }, { 0, 0, 0 }, { MAT_SZ, MAT_SZ, 1 } };
-  VkBufferImageCopy cn = { bytes, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, (uint32_t)layer, 1 }, { 0, 0, 0 }, { MAT_SZ, MAT_SZ, 1 } };
-  vkCmdCopyBufferToImage(c, g_staging.b, g_mat_alb.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ca);
-  vkCmdCopyBufferToImage(c, g_staging.b, g_mat_nrm.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cn);
-  img_bar(c, g_mat_alb.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, 0, 1);
-  img_bar(c, g_mat_nrm.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, 0, 1);
+  VkImage imgs[2] = { g_mat_alb.i, g_mat_nrm.i };
+  for (int k = 0; k < 2; k++) {
+    img_bar(c, imgs[k], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, 1);
+    VkBufferImageCopy cp = { k ? bytes : 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 1, (uint32_t)layer, 1 }, { 0, 0, 0 }, { TS_SZ, TS_SZ, 1 } };
+    vkCmdCopyBufferToImage(c, g_staging.b, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    img_bar(c, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 1, 1);
+    img_bar1(c, imgs[k], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageBlit bl = {
+      { VK_IMAGE_ASPECT_COLOR_BIT, 1, (uint32_t)layer, 1 }, { { 0, 0, 0 }, { TS_SZ, TS_SZ, 1 } },
+      { VK_IMAGE_ASPECT_COLOR_BIT, 0, (uint32_t)layer, 1 }, { { 0, 0, 0 }, { (int32_t)MAT_SZ, (int32_t)MAT_SZ, 1 } }
+    };
+    vkCmdBlitImage(c, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+    img_bar(c, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, 1, 1);
+    img_bar1(c, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+  }
   vk_oneshot_end(c);
 }
-/* === [/OWNER: atlas-reef-specialist] === */
+#endif
 
-/* === [OWNER: kelp-specialist + narwhal-specialist] === */
-static uint32_t g_kelp_rest_off = 0;
-static uint32_t g_kelp_anim_v_total = 0;
-static const int g_kelp_anim_meshes[6] = {
-  MESH_KELP0, MESH_KELP1, MESH_KELP2, MESH_KELP3, MESH_REEF_SEAFAN, MESH_REEF_SEAFAN1
-};
-static int is_anim_blas(int mesh_id) {
-  return mesh_id == MESH_KELP0 || mesh_id == MESH_KELP1 || mesh_id == MESH_KELP2 ||
-         mesh_id == MESH_KELP3 || mesh_id == MESH_REEF_SEAFAN || mesh_id == MESH_REEF_SEAFAN1 ||
-         mesh_id == MESH_DYN_NARWHAL || mesh_id == MESH_DYN_NARWHAL1 || mesh_id == MESH_DYN_NARWHAL2 ||
-         /* === [OWNER: fauna-physics-specialist] === */
-         mesh_id == MESH_SEA_FAN || mesh_id == MESH_SEA_FAN1 ||
-         mesh_id == MESH_GLASS_SPONGE || mesh_id == MESH_GLASS_SPONGE1 ||
-         mesh_id == MESH_DYN_BIRD || mesh_id == MESH_DYN_BIRD1 ||
-         mesh_id == MESH_DYN_BIRD2 || mesh_id == MESH_DYN_BIRD3;
-         /* === [/OWNER: fauna-physics-specialist] === */
-}
-/* === [/OWNER: kelp-specialist + narwhal-specialist] === */
-
-/* ---- Acceleration structure helper ---- */
-static void build_blas(int mesh_id) {
+/* ---- Compact Unified Acceleration Structure Helpers ---- */
+static VkAccelerationStructureGeometryKHR as_geom_tri(int mesh_id) {
   MeshRange *mr = &g_geo.ranges[mesh_id];
-  VkAccelerationStructureGeometryKHR g; memset(&g, 0, sizeof g);
-  g.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-  g.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
-  g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-  g.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-  g.geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
-  g.geometry.triangles.vertexData.deviceAddress = g_geo_vert.addr + (VkDeviceSize)mr->v_off * sizeof(GeoVert);
-  g.geometry.triangles.vertexStride = sizeof(GeoVert);
-  g.geometry.triangles.maxVertex = mr->v_cnt > 0 ? mr->v_cnt - 1 : 0;
-  g.geometry.triangles.indexType = VK_INDEX_TYPE_UINT32;
-  g.geometry.triangles.indexData.deviceAddress = g_geo_idx.addr + (VkDeviceSize)mr->i_off * sizeof(uint32_t);
+  VkAccelerationStructureGeometryKHR g = {
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+    .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR, .flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
+    .geometry.triangles = {
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
+      .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
+      .vertexData.deviceAddress = g_geo_vert.addr + (VkDeviceSize)mr->v_off * sizeof(GeoVert),
+      .vertexStride = sizeof(GeoVert), .maxVertex = mr->v_cnt ? mr->v_cnt - 1 : 0,
+      .indexType = VK_INDEX_TYPE_UINT32,
+      .indexData.deviceAddress = g_geo_idx.addr + (VkDeviceSize)mr->i_off * sizeof(uint32_t)
+    }
+  };
+  return g;
+}
 
-  uint32_t ntri = mr->i_cnt / 3u;
-  VkAccelerationStructureBuildGeometryInfoKHR bi; memset(&bi, 0, sizeof bi);
-  bi.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-  bi.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-  /* === [OWNER: kelp-specialist + narwhal-specialist] === */
-  bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
-           | (is_anim_blas(mesh_id) ? VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR : 0u);
-  /* === [/OWNER: kelp-specialist + narwhal-specialist] === */
-  bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-  bi.geometryCount = 1; bi.pGeometries = &g;
+static VkAccelerationStructureGeometryKHR as_geom_inst(VkDeviceAddress addr) {
+  VkAccelerationStructureGeometryKHR g = {
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+    .geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR, .flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
+    .geometry.instances = {
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
+      .data.deviceAddress = addr
+    }
+  };
+  return g;
+}
 
+static void as_cmd(VkCommandBuffer c, VkAcc *A, const VkAccelerationStructureGeometryKHR *g,
+                   VkAccelerationStructureTypeKHR type, VkBuildAccelerationStructureFlagsKHR flags,
+                   uint32_t cnt, int update) {
+  VkAccelerationStructureBuildGeometryInfoKHR bi = {
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+    .type = type, .flags = flags,
+    .mode = update ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+    .srcAccelerationStructure = update ? A->h : 0, .dstAccelerationStructure = A->h,
+    .geometryCount = 1, .pGeometries = g, .scratchData.deviceAddress = A->scratch.addr
+  };
+  VkAccelerationStructureBuildRangeInfoKHR ri = { cnt, 0, 0, 0 };
+  const VkAccelerationStructureBuildRangeInfoKHR *pri = &ri;
+  vkCmdBuildAccelerationStructuresKHR(c, 1, &bi, &pri);
+}
+
+static void as_init(VkAcc *A, const VkAccelerationStructureGeometryKHR *g,
+                    VkAccelerationStructureTypeKHR type, VkBuildAccelerationStructureFlagsKHR flags, uint32_t cnt) {
+  VkAccelerationStructureBuildGeometryInfoKHR bi = {
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+    .type = type, .flags = flags, .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+    .geometryCount = 1, .pGeometries = g
+  };
   VkAccelerationStructureBuildSizesInfoKHR sz = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
-  vkGetAccelerationStructureBuildSizesKHR(g_dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, &ntri, &sz);
-
-  VkAcc *A = &g_blas[mesh_id];
+  vkGetAccelerationStructureBuildSizesKHR(g_dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, &cnt, &sz);
   A->buf = vk_mkbuf(sz.accelerationStructureSize, 0);
-  /* === [OWNER: kelp-specialist + narwhal-specialist] === */
-  VkDeviceSize scratch_sz = sz.buildScratchSize > sz.updateScratchSize ? sz.buildScratchSize : sz.updateScratchSize;
-  A->scratch = vk_mkbuf(scratch_sz, 0);
-  /* === [/OWNER: kelp-specialist + narwhal-specialist] === */
-  VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR, 0, 0, A->buf.b, 0, sz.accelerationStructureSize, bi.type };
+  A->scratch = vk_mkbuf(sz.buildScratchSize > sz.updateScratchSize ? sz.buildScratchSize : sz.updateScratchSize, 0);
+  VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR, 0, 0, A->buf.b, 0, sz.accelerationStructureSize, type };
   VCK(vkCreateAccelerationStructureKHR(g_dev, &ci, 0, &A->h));
-  bi.dstAccelerationStructure = A->h;
-  bi.scratchData.deviceAddress = A->scratch.addr;
-
-  VkAccelerationStructureBuildRangeInfoKHR ri = { ntri, 0, 0, 0 };
-  const VkAccelerationStructureBuildRangeInfoKHR *pri = &ri;
   VkCommandBuffer c = vk_oneshot_begin();
-  vkCmdBuildAccelerationStructuresKHR(c, 1, &bi, &pri);
-  vk_barrier_compute(c);
+  as_cmd(c, A, g, type, flags, cnt, 0);
+  vk_barrier_all(c);
   vk_oneshot_end(c);
-
-  VkAccelerationStructureDeviceAddressInfoKHR dai = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, 0, A->h };
-  A->addr = vkGetAccelerationStructureDeviceAddressKHR(g_dev, &dai);
+  if (type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR) {
+    VkAccelerationStructureDeviceAddressInfoKHR dai = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, 0, A->h };
+    A->addr = vkGetAccelerationStructureDeviceAddressKHR(g_dev, &dai);
+  }
 }
-
-/* === [OWNER: kelp-specialist + narwhal-specialist] === */
-/* Fast in-place hardware BLAS refit (VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR) for GPU-deformed meshes */
-static void record_refit_blas(VkCommandBuffer c, int mesh_id) {
-  MeshRange *mr = &g_geo.ranges[mesh_id];
-  VkAccelerationStructureGeometryKHR g; memset(&g, 0, sizeof g);
-  g.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-  g.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
-  g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-  g.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-  g.geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
-  g.geometry.triangles.vertexData.deviceAddress = g_geo_vert.addr + (VkDeviceSize)mr->v_off * sizeof(GeoVert);
-  g.geometry.triangles.vertexStride = sizeof(GeoVert);
-  g.geometry.triangles.maxVertex = mr->v_cnt > 0 ? mr->v_cnt - 1 : 0;
-  g.geometry.triangles.indexType = VK_INDEX_TYPE_UINT32;
-  g.geometry.triangles.indexData.deviceAddress = g_geo_idx.addr + (VkDeviceSize)mr->i_off * sizeof(uint32_t);
-
-  uint32_t ntri = mr->i_cnt / 3u;
-  VkAcc *A = &g_blas[mesh_id];
-  VkAccelerationStructureBuildGeometryInfoKHR bi; memset(&bi, 0, sizeof bi);
-  bi.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-  bi.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-  bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
-  bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
-  bi.srcAccelerationStructure = A->h;
-  bi.dstAccelerationStructure = A->h;
-  bi.scratchData.deviceAddress = A->scratch.addr;
-  bi.geometryCount = 1; bi.pGeometries = &g;
-
-  VkAccelerationStructureBuildRangeInfoKHR ri = { ntri, 0, 0, 0 };
-  const VkAccelerationStructureBuildRangeInfoKHR *pri = &ri;
-  vkCmdBuildAccelerationStructuresKHR(c, 1, &bi, &pri);
-}
-/* === [/OWNER: kelp-specialist + narwhal-specialist] === */
-
-static void init_tlas(VkAcc *A, VkDeviceAddress inst_addr, uint32_t max_inst, int dynamic) {
-  VkAccelerationStructureGeometryKHR g; memset(&g, 0, sizeof g);
-  g.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-  g.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
-  g.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
-  g.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
-  g.geometry.instances.data.deviceAddress = inst_addr;
-
-  VkAccelerationStructureBuildGeometryInfoKHR bi; memset(&bi, 0, sizeof bi);
-  bi.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-  bi.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-  /* === [OWNER: kelp-specialist] === */
-  bi.flags = dynamic
-           ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR
-           : (VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR);
-  /* === [/OWNER: kelp-specialist] === */
-  bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-  bi.geometryCount = 1; bi.pGeometries = &g;
-
-  VkAccelerationStructureBuildSizesInfoKHR sz = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
-  vkGetAccelerationStructureBuildSizesKHR(g_dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, &max_inst, &sz);
-
-  A->buf = vk_mkbuf(sz.accelerationStructureSize, 0);
-  /* === [OWNER: kelp-specialist] === */
-  VkDeviceSize scratch_sz = sz.buildScratchSize > sz.updateScratchSize ? sz.buildScratchSize : sz.updateScratchSize;
-  A->scratch = vk_mkbuf(scratch_sz, 0);
-  /* === [/OWNER: kelp-specialist] === */
-  VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR, 0, 0, A->buf.b, 0, sz.accelerationStructureSize, bi.type };
-  VCK(vkCreateAccelerationStructureKHR(g_dev, &ci, 0, &A->h));
-  bi.dstAccelerationStructure = A->h;
-  bi.scratchData.deviceAddress = A->scratch.addr;
-
-  VkAccelerationStructureBuildRangeInfoKHR ri = { max_inst, 0, 0, 0 };
-  const VkAccelerationStructureBuildRangeInfoKHR *pri = &ri;
-  VkCommandBuffer c = vk_oneshot_begin();
-  vkCmdBuildAccelerationStructuresKHR(c, 1, &bi, &pri);
-  vk_barrier_compute(c);
-  vk_oneshot_end(c);
-}
-
-static void record_rebuild_tlas_dyn(VkCommandBuffer c, uint32_t count) {
-  if (count > N_DYN_MAX) count = N_DYN_MAX;
-  VkAccelerationStructureGeometryKHR g; memset(&g, 0, sizeof g);
-  g.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-  g.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
-  g.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
-  g.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
-  g.geometry.instances.data.deviceAddress = g_dyn_inst.addr;
-
-  VkAccelerationStructureBuildGeometryInfoKHR bi; memset(&bi, 0, sizeof bi);
-  bi.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-  bi.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-  bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
-  bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-  bi.dstAccelerationStructure = g_tlas_dyn.h;
-  bi.scratchData.deviceAddress = g_tlas_dyn.scratch.addr;
-  bi.geometryCount = 1; bi.pGeometries = &g;
-
-  VkAccelerationStructureBuildRangeInfoKHR ri = { count, 0, 0, 0 };
-  const VkAccelerationStructureBuildRangeInfoKHR *pri = &ri;
-  vkCmdBuildAccelerationStructuresKHR(c, 1, &bi, &pri);
-  vk_barrier_compute(c);
-}
-
-/* === [OWNER: kelp-specialist] === */
-static void record_refit_tlas_static(VkCommandBuffer c) {
-  VkAccelerationStructureGeometryKHR g; memset(&g, 0, sizeof g);
-  g.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-  g.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
-  g.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
-  g.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
-  g.geometry.instances.data.deviceAddress = g_static_inst_buf.addr;
-
-  VkAccelerationStructureBuildGeometryInfoKHR bi; memset(&bi, 0, sizeof bi);
-  bi.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-  bi.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-  bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
-  bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
-  bi.srcAccelerationStructure = g_tlas_static.h;
-  bi.dstAccelerationStructure = g_tlas_static.h;
-  bi.scratchData.deviceAddress = g_tlas_static.scratch.addr;
-  bi.geometryCount = 1; bi.pGeometries = &g;
-
-  VkAccelerationStructureBuildRangeInfoKHR ri = { g_geo.ninst, 0, 0, 0 };
-  const VkAccelerationStructureBuildRangeInfoKHR *pri = &ri;
-  vkCmdBuildAccelerationStructuresKHR(c, 1, &bi, &pri);
-  vk_barrier_compute(c);
-}
-/* === [/OWNER: kelp-specialist] === */
 
 /* ---- Shader stage compilation (via libshaderc.so.1) ---- */
 static VkShaderModule vk_compile_stage(int stage_id, const char *dev_file, int use_common, int use_nrc, const char *defs) {
-  size_t src_len = 0;
+  size_t src_len = 0, spv_bytes = 0;
 #ifdef HALOCLINE_DEV
   char *src = load_shader_source_dev(dev_file, use_common, use_nrc, defs, &src_len);
   const char *nm = dev_file;
 #else
   (void)dev_file;
   char *src = load_shader_source_ship(stage_id, use_common, use_nrc, defs, &src_len);
-  const char *nm = "s.comp";
+  const char *nm = "s";
 #endif
-  size_t spv_bytes = 0;
   uint32_t *spv = compile_glsl_compute(src, src_len, nm, &spv_bytes);
-  free(src);
+  SHIP_FREE(src);
   VkShaderModuleCreateInfo smi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, spv_bytes, spv };
   VkShaderModule sm;
   VCK(vkCreateShaderModule(g_dev, &smi, 0, &sm));
-  free(spv);
+  SHIP_FREE(spv);
   return sm;
 }
 
-/* ---- Swapchain & loading bar ---- */
+static void vk_mkpipes(const VkPipelineLayout *pls, int pl_stride, const VkShaderModule *sms, int n, VkPipeline *out) {
+  static VkComputePipelineCreateInfo pci[9];
+  for (int i = 0; i < n; i++) {
+    pci[i].sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    pci[i].stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    pci[i].stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    pci[i].stage.module = sms[i]; pci[i].stage.pName = "main";
+    pci[i].layout = pls[i * pl_stride]; pci[i].basePipelineIndex = -1;
+  }
+  VCK(vkCreateComputePipelines(g_dev, 0, (uint32_t)n, pci, 0, out));
+#ifdef HALOCLINE_DEV
+  for (int i = 0; i < n; i++) vkDestroyShaderModule(g_dev, sms[i], 0);
+#endif
+}
+
+typedef struct { VkShaderModule sms[9]; int use_nrc; } ShCompileJob;
+static void compile_main_stage_fn(int i, void *ud) {
+  ShCompileJob *j = (ShCompileJob *)ud;
+  int want_nrc = (i == SH_SCENE) && j->use_nrc;
+  const char *defs = want_nrc ? "#define USE_NRC 1\n" : "";
+#ifdef HALOCLINE_DEV
+  const char *fn = SH_FILES[i];
+#else
+  const char *fn = 0;
+#endif
+  j->sms[i] = vk_compile_stage(i, fn, 1, want_nrc, defs);
+}
+
+/* ---- Swapchain & dev loading bar ---- */
 static void make_swapchain(void) {
   if (g_headless) return;
   vkDeviceWaitIdle(g_dev);
   VkSurfaceCapabilitiesKHR cap;
   VCK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_gpu, g_surf, &cap));
-  uint32_t nf = 0;
-  vkGetPhysicalDeviceSurfaceFormatsKHR(g_gpu, g_surf, &nf, 0);
-  VkSurfaceFormatKHR fmts[32]; if (nf > 32) nf = 32;
+#ifdef HALOCLINE_DEV
+  uint32_t nf = 32; VkSurfaceFormatKHR fmts[32];
   vkGetPhysicalDeviceSurfaceFormatsKHR(g_gpu, g_surf, &nf, fmts);
   g_sc_fmt = fmts[0].format;
   for (uint32_t i = 0; i < nf; i++)
     if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM || fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM) { g_sc_fmt = fmts[i].format; break; }
+#endif
   uint32_t cnt = cap.minImageCount + 1;
   if (cap.maxImageCount && cnt > cap.maxImageCount) cnt = cap.maxImageCount;
   if (cnt > 8) cnt = 8;
@@ -550,40 +482,32 @@ static void make_swapchain(void) {
     VK_SHARING_MODE_EXCLUSIVE, 0, 0, cap.currentTransform, VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
     VK_PRESENT_MODE_FIFO_KHR, 1, old };
   VCK(vkCreateSwapchainKHR(g_dev, &si, 0, &g_swc));
+#ifdef HALOCLINE_DEV
   if (old) vkDestroySwapchainKHR(g_dev, old, 0);
+#endif
   g_nsc = 8;
   VCK(vkGetSwapchainImagesKHR(g_dev, g_swc, &g_nsc, g_sci));
 }
 
-/* Sleek fullscreen abyssal loading bar during preload (drawn straight to swapchain via clears + blits) */
+#ifdef HALOCLINE_DEV
 static void draw_loading(float frac) {
   if (g_headless || !g_swc) return;
-  if (frac < 0.0f) frac = 0.0f;
-  if (frac > 1.0f) frac = 1.0f;
   uint32_t idx = 0;
   if (vkAcquireNextImageKHR(g_dev, g_swc, ~0ull, g_sem_acq, 0, &idx) != VK_SUCCESS) return;
   VkCommandBuffer c = g_cmd;
   VCK(vkResetFences(g_dev, 1, &g_fence));
-  VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-  VCK(vkBeginCommandBuffer(c, &bi));
-  img_bar(c, g_sci[idx], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 1);
+  vk_begin_cmd(c);
+  img_bar1(c, g_sci[idx], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
   VkClearColorValue bg = {{ 0.008f + 0.03f * frac, 0.024f + 0.14f * frac, 0.048f + 0.22f * frac, 1.0f }};
   VkImageSubresourceRange sr = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
   vkCmdClearColorImage(c, g_sci[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &bg, 1, &sr);
-#ifdef HALOCLINE_DEV
-  int bw = g_W / 3, bh = 4;
-  int bx = (g_W - bw) / 2, by = g_H / 2;
-  int fw = (int)(bw * frac);
+  int bw = g_W / 3, bh = 4, bx = (g_W - bw) / 2, by = g_H / 2, fw = (int)(bw * frac);
   if (fw < 2) fw = 2;
   uint32_t *pix = (uint32_t *)g_staging.map;
-  for (int i = 0; i < bw * bh; i++) {
-    int x = i % bw;
-    pix[i] = (x < fw) ? 0xFFF2D45Cu : 0xFF281A10u;
-  }
+  for (int i = 0; i < bw * bh; i++) pix[i] = ((i % bw) < fw) ? 0xFFF2D45Cu : 0xFF281A10u;
   VkBufferImageCopy cp = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { bx, by, 0 }, { (uint32_t)bw, (uint32_t)bh, 1 } };
   vkCmdCopyBufferToImage(c, g_staging.b, g_sci[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
-#endif
-  img_bar(c, g_sci[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0, 1);
+  img_bar1(c, g_sci[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
   VCK(vkEndCommandBuffer(c));
   VkPipelineStageFlags wait = VK_PIPELINE_STAGE_TRANSFER_BIT;
   VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 1, &g_sem_acq, &wait, 1, &c, 1, &g_sem_done[idx] };
@@ -593,59 +517,74 @@ static void draw_loading(float frac) {
   vkQueuePresentKHR(g_queue, &pi);
   platform_poll(0);
 }
+#else
+#define draw_loading(f) ((void)0)
+#endif
 
 /* ---- Render target allocation & descriptor update ---- */
 static void update_descriptors(void) {
-  // === [OWNER: fluid-magma-specialist] ===
-  for (int m = 0; m < 2; m++)
-  for (int k = 0; k < 2; k++) {
-    VkDescriptorSet dst_ds = (m == 0) ? g_ds[k] : g_ds_magma[k];
-    VkWriteDescriptorSetAccelerationStructureKHR asi[2] = {
-      { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, 0, 1, &g_tlas_static.h },
-      { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, 0, 1, &g_tlas_dyn.h }
-    };
-    VkWriteDescriptorSet w[36];
-    VkDescriptorImageInfo im[36];
-    VkDescriptorBufferInfo bf[36];
-    memset(w, 0, sizeof w);
-    memset(im, 0, sizeof im);
-    memset(bf, 0, sizeof bf);
+  static VkWriteDescriptorSet w[36];
+  static VkDescriptorImageInfo im[36];
+  static VkDescriptorBufferInfo bf[36];
+  static VkWriteDescriptorSetAccelerationStructureKHR asi[2];
+  asi[0].sType = asi[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+  asi[0].accelerationStructureCount = asi[1].accelerationStructureCount = 1;
+  asi[0].pAccelerationStructures = &g_tlas_static.h;
+  asi[1].pAccelerationStructures = &g_tlas_dyn.h;
 
-    const VkImageView views[36] = {
-      [0]  = g_noise3d.v,     [1]  = (m == 1 && g_fluid3d.v) ? g_fluid3d.v : g_plume3d.v,
-      [2]  = g_caustic.v,     [3]  = g_worldmap.v,
-      [4]  = g_fontsdf.v,     [13] = g_noise3d.v,     [14] = g_plume3d.v,     [15] = g_caustic.v,
-      [16] = g_worldmap.v,    [17] = g_scene_img.v,   [18] = g_aux_img.v,     [19] = g_scene_img.v,
-      [20] = g_hist[1 - k].v, [21] = g_hist[k].v,     [22] = g_hist[k].v,     [23] = g_bloom_img.v,
-      [24] = g_bloom_img.v,   [25] = g_final_img.v,   [26] = g_final16_img.v,
-      [32] = g_mat_alb.v,     [33] = g_mat_nrm.v,     [34] = g_mat_alb.v_mip0,[35] = g_mat_nrm.v_mip0
-    };
-    const VkBuffer bufs[36] = {
-      [7]  = g_geo_vert.b,    [8]  = g_geo_idx.b,     [9]  = g_mesh_range.b,  [10] = g_dyn_inst.b,
-      [11] = g_boids.b,       [12] = g_caust_accum.b,
-      [27] = g_nrc.w16e.b,    [28] = g_nrc.b16e.b,    [29] = g_nrc.sf.b,      [30] = g_nrc.st.b,
-      [31] = g_sync_buf.b
-    };
-    static const uint8_t kind[36] = {
-      /* 1=CIS_rep, 2=CIS_clamp, 3=IMG, 4=BUF, 5=AS0, 6=AS1 */
-      1,1,1,2,2, 5,6, 4,4,4,4,4,4, 3,3,3,3,3,3, 2,2,3,2,3,2,3,3, 4,4,4,4,4, 1,1,3,3
-    };
+#if !HALOCLINE_NO_FLUID_SIM
+  for (int m = 0; m < 2; m++)
+#endif
+  for (int k = 0; k < 2; k++) {
+#if !HALOCLINE_NO_FLUID_SIM
+    VkDescriptorSet dst_ds = m ? g_ds_magma[k] : g_ds[k];
+    VkImageView v_plume = (m && g_fluid3d.v) ? g_fluid3d.v : g_plume3d.v;
+#else
+    VkDescriptorSet dst_ds = g_ds[k];
+    VkImageView v_plume = g_plume3d.v;
+#endif
+    static VkImageView views[36];
+    static VkBuffer bufs[36];
+    views[0]  = views[13] = g_noise3d.v;
+    views[1]  = v_plume;         views[14] = g_plume3d.v;
+    views[2]  = views[3]  = views[15] = views[16] = g_caustic.v;
+    views[4]  = g_fontsdf.v;
+    views[17] = views[19] = g_scene_img.v;
+    views[18] = g_aux_img.v;
+    views[20] = g_hist[1 - k].v; views[21] = views[22] = g_hist[k].v;
+    views[23] = views[24] = g_bloom_img.v;
+    views[25] = g_final_img.v;
+#ifdef HALOCLINE_DEV
+    views[26] = g_final16_img.v;
+#else
+    views[26] = g_final_img.v;
+#endif
+    views[32] = g_mat_alb.v;     views[33] = g_mat_nrm.v;     views[34] = g_mat_alb.v_mip0;views[35] = g_mat_nrm.v_mip0;
+
+    bufs[7]  = g_geo_vert.b;  bufs[8]  = g_geo_idx.b;    bufs[9]  = g_mesh_range.b; bufs[10] = g_dyn_inst.b;
+    bufs[11] = g_boids.b;     bufs[12] = g_caust_accum.b;
+    bufs[27] = NRC_BUF_W16E;  bufs[28] = NRC_BUF_B16E;   bufs[29] = NRC_BUF_SF;     bufs[30] = NRC_BUF_ST;
+    bufs[31] = g_sync_buf.b;
+
     for (uint32_t i = 0; i < 36; i++) {
       w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-      w[i].dstSet = dst_ds;
-      w[i].dstBinding = i;
-      w[i].descriptorCount = 1;
-      uint8_t kd = kind[i];
-      if (m == 1 && i == 1 && g_fluid3d.v) kd = 7; /* CLAMP-XZ + REPEAT-Y linear sampler for 1-tap 3D Navier-Stokes plume! */
+      w[i].dstSet = dst_ds; w[i].dstBinding = i; w[i].descriptorCount = 1;
+      uint8_t kd = DESC_KIND[i];
+#if !HALOCLINE_NO_FLUID_SIM
+      if (m && i == 1 && g_fluid3d.v) kd = 7;
+#endif
       if (kd <= 3 || kd == 7) {
-        im[i].sampler = (kd == 1) ? g_smp_rep : ((kd == 2) ? g_smp_clamp : ((kd == 7) ? g_smp_plume : 0));
+        im[i].sampler = (kd == 1) ? g_smp_rep : (kd == 2) ? g_smp_clamp :
+#if !HALOCLINE_NO_FLUID_SIM
+                        (kd == 7) ? g_smp_plume :
+#endif
+                        0;
         im[i].imageView = views[i];
         im[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         w[i].descriptorType = (kd == 3) ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         w[i].pImageInfo = &im[i];
       } else if (kd == 4) {
-        bf[i].buffer = bufs[i];
-        bf[i].range = VK_WHOLE_SIZE;
+        bf[i].buffer = bufs[i]; bf[i].range = VK_WHOLE_SIZE;
         w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         w[i].pBufferInfo = &bf[i];
       } else {
@@ -655,7 +594,6 @@ static void update_descriptors(void) {
     }
     vkUpdateDescriptorSets(g_dev, 36, w, 0, 0);
   }
-  // === [/OWNER: fluid-magma-specialist] ===
 }
 
 static void resize_targets(float scale) {
@@ -666,331 +604,184 @@ static void resize_targets(float scale) {
   if (g_fw < 320) g_fw = 320;
   if (g_fh < 180) g_fh = 180;
   g_taa_mips = 1;
-  uint32_t m = g_fw > g_fh ? g_fw : g_fh;
-  while (m > 16) { m >>= 1; g_taa_mips++; }
-  if (g_taa_mips > 7) g_taa_mips = 7;
-
-  vk_freeimg(&g_scene_img); vk_freeimg(&g_aux_img);
-  vk_freeimg(&g_hist[0]);   vk_freeimg(&g_hist[1]);
-  vk_freeimg(&g_bloom_img); vk_freeimg(&g_final_img); vk_freeimg(&g_final16_img);
+  for (uint32_t m = g_fw > g_fh ? g_fw : g_fh; m > 16 && g_taa_mips < 7; m >>= 1) g_taa_mips++;
 
   VkImageUsageFlags u_rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-  g_scene_img   = vk_mkimg(g_fw, g_fh, 1, VK_FORMAT_R16G16B16A16_SFLOAT, 1, u_rw);
-  g_aux_img     = vk_mkimg(g_fw, g_fh, 1, VK_FORMAT_R16G16B16A16_SFLOAT, 1, u_rw);
-  g_hist[0]     = vk_mkimg(g_fw, g_fh, 1, VK_FORMAT_R16G16B16A16_SFLOAT, g_taa_mips, u_rw);
-  g_hist[1]     = vk_mkimg(g_fw, g_fh, 1, VK_FORMAT_R16G16B16A16_SFLOAT, g_taa_mips, u_rw);
-  g_bloom_img   = vk_mkimg(g_fw, g_fh, 1, VK_FORMAT_R16G16B16A16_SFLOAT, 1, u_rw);
-  g_final_img   = vk_mkimg((uint32_t)g_W, (uint32_t)g_H, 1, VK_FORMAT_R8G8B8A8_UNORM, 1, u_rw);
-  g_final16_img = vk_mkimg((uint32_t)g_W, (uint32_t)g_H, 1, VK_FORMAT_R16G16B16A16_SFLOAT, 1, u_rw);
-
-  g_prev_time = -10.0f; /* reset TAA history after resize */
+#ifdef HALOCLINE_DEV
+  enum { N_RT = 7 };
+#else
+  enum { N_RT = 6 };
+#endif
+  for (int i = 0; i < N_RT; i++) {
+#ifdef HALOCLINE_DEV
+    if (g_rt[i].i) {
+      vkDestroyImageView(g_dev, g_rt[i].v, 0);
+      vkDestroyImage(g_dev, g_rt[i].i, 0);
+      vkFreeMemory(g_dev, g_rt[i].m, 0);
+    }
+#endif
+    g_rt[i] = vk_mkimg(i < 5 ? g_fw : (uint32_t)g_W, i < 5 ? g_fh : (uint32_t)g_H, 1,
+                       (i == 5) ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT,
+                       (i == 2 || i == 3) ? g_taa_mips : 1u, u_rw);
+  }
+  g_prev_time = -10.0f;
   update_descriptors();
 }
 
-/* ---- Act lookup from song time ---- */
 static int act_at(float t) {
-  if (t < 30.0f) return 0;
-  if (t < 60.0f) return 1;
-  if (t < 90.0f) return 2;
-  if (t < 120.0f) return 3;
-  if (t < 142.5f) return 4;
-  if (t < 168.75f) return 5;
+  static const float ends[6] = { 30.f, 60.f, 90.f, 120.f, 142.5f, 168.75f };
+  for (int i = 0; i < 6; i++) if (t < ends[i]) return i;
   return 6;
 }
 
 static float halton(uint32_t i, uint32_t b) {
   float f = 1.0f, r = 0.0f;
-  while (i > 0) { f /= (float)b; r += f * (float)(i % b); i /= b; }
+  for (; i; i /= b) { f /= (float)b; r += f * (float)(i % b); }
   return r;
 }
 
 static void dispatch_pipe(VkCommandBuffer c, int pid, const PushC *pc, uint32_t gx, uint32_t gy, uint32_t gz) {
-  // === [OWNER: fluid-magma-specialist] ===
+#if !HALOCLINE_NO_FLUID_SIM
   VkDescriptorSet ds = (pid == SH_SCENE && (((pc->flags >> 8) & 0xFFu) == 3u) && g_fluid3d.v)
                      ? g_ds_magma[g_hcur] : g_ds[g_hcur];
+#else
+  VkDescriptorSet ds = g_ds[g_hcur];
+#endif
   vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, g_pipes[pid]);
   vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, g_pl, 0, 1, &ds, 0, 0);
-  // === [/OWNER: fluid-magma-specialist] ===
   vkCmdPushConstants(c, g_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushC), pc);
   vkCmdDispatch(c, gx, gy, gz);
-  vk_barrier_compute(c);
+  vk_barrier_all(c);
 }
 
-/* ---- Record one full rendered frame (returns active dynamic count) ---- */
-static void record_frame(VkCommandBuffer c, float t, int export_mode, int spp_idx, int spp_total, int reset_hist, int do_nrc_train) {
-  int act = act_at(t);
-  int hist_valid = (!reset_hist && act == g_prev_act && fabsf(t - g_prev_time) < 0.25f) ? 1 : 0;
+static void refit_anim_group(VkCommandBuffer c, const PushC *base_pc, float p2_val, uint32_t vcnt,
+                             int m_off, int m_cnt, int refit_static) {
+  if (!vcnt) return;
+  PushC pc = *base_pc;
+  pc.p2 = p2_val;
+  if (p2_val == 1.0f) pc.n_dyn = vcnt;
+  dispatch_pipe(c, SH_SIM_BOIDS, &pc, (vcnt + 63u) / 64u, 1, 1);
+  VkBuildAccelerationStructureFlagsKHR fl = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+  for (int k = 0; k < m_cnt; k++) {
+    int mid = ANIM_MESHES[m_off + k];
+    VkAccelerationStructureGeometryKHR g = as_geom_tri(mid);
+    as_cmd(c, &g_blas[mid], &g, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, fl, g_geo.ranges[mid].i_cnt / 3u, 1);
+  }
+  vk_barrier_all(c);
+  if (refit_static) {
+    VkAccelerationStructureGeometryKHR gt = as_geom_inst(g_static_inst_buf.addr);
+    as_cmd(c, &g_tlas_static, &gt, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, fl, g_geo.ninst, 1);
+    vk_barrier_all(c);
+  }
+}
 
-  uint32_t n_dyn = 0;
-  if (act == 0 || act == 1) n_dyn = 10006u; /* 10,000 silver baitball fish + 6 pelagic manta rays */
-  /* === [OWNER: magma-cryo-designer] === */
-  else if (act == 3)        n_dyn = 4096u;  /* 2400 vent embers + 800 ballistic magma spatter + 896 rising vent micro-bubbles */
-  /* === [/OWNER: magma-cryo-designer] === */
-  else if (act == 5)        n_dyn = 6000u;  /* 3 narwhals + 1140 micro-bubbles + 4857 diamond-dust crystals */
-  /* === [OWNER: aurora-optics-designer] === */
-  else if (act == 6)        n_dyn = 1814u;  /* 16 articulated Arctic seabirds + 1,798 wind-blown air snow crystals! */
-  /* === [END OWNER: aurora-optics-designer] === */
-  /* === [OWNER: atlas-reef-specialist] === */
-  else if (act == 4)        n_dyn = 1280u;  /* Act 4: 512 sub-brine bubbles + 448 cenote bubbles + 160 copepods + 160 waterfall fizz */
-  /* === [/OWNER: atlas-reef-specialist] === */
-  else                      n_dyn = 1024u;  /* Act 2 (3 vampire squids + krill) */
-
-  uint32_t hidx = export_mode ? (uint32_t)(spp_idx + 1) : ((g_frame_idx & 63u) + 1u);
-  PushC pc; memset(&pc, 0, sizeof pc);
-  pc.time      = t;
-  pc.prev_time = hist_valid ? g_prev_time : t;
-  pc.w         = g_fw;
-  pc.h         = g_fh;
-  pc.out_w     = (uint32_t)g_W;
-  pc.out_h     = (uint32_t)g_H;
-  pc.frame     = g_frame_idx;
-  pc.flags     = (uint32_t)(hist_valid ? 1 : 0)
-               | (uint32_t)(export_mode ? 2 : 0)
-               | (uint32_t)(g_nrc.enabled ? 4 : 0)
+/* ---- Unified Frame Recorder (handles normal frames, 4K export, AND lightweight NRC pre-warm!) ---- */
 #ifdef HALOCLINE_DEV
-               | (uint32_t)(dev_nrc_dream ? 8 : 0)
+static void record_frame_ex(VkCommandBuffer c, float t, int export_mode, int spp_idx, int spp_total,
+                            int reset_hist, int do_nrc_train, int warm_only, uint32_t frame_num) {
+#else
+static void record_frame_ex(VkCommandBuffer c, float t, int reset_hist, int do_nrc_train, int warm_only, uint32_t frame_num) {
+  enum { export_mode = 0, spp_idx = 0, spp_total = 1 };
 #endif
-               | ((uint32_t)act << 8);
-  pc.jx        = halton(hidx, 2) - 0.5f;
-  pc.jy        = halton(hidx, 3) - 0.5f;
-  pc.scale     = g_cur_scale;
-  pc.exposure  = 1.0f;
-  for (int l = 0; l < 5; l++) pc.nrc_off[l] = g_nrc.off16[l];
-  pc.p0        = (float)spp_idx;
-  pc.p1        = (float)spp_total;
-  pc.p2        = 0.0f;
-  pc.sync_len  = NSYNC;
-  pc.n_dyn     = n_dyn;
+  int act = act_at(t);
+  int hist_valid = (!warm_only && !reset_hist && act == g_prev_act && fabsf(t - g_prev_time) < 0.25f) ? 1 : 0;
+  static const uint16_t ACT_NDYN[N_ACTS] = { 10006, 10006, 1024, 4096, 1280, 6000, 1814 };
+  uint32_t n_dyn = ACT_NDYN[act];
+  uint32_t hidx = export_mode ? (uint32_t)(spp_idx + 1) : ((frame_num & 63u) + 1u);
 
-  vkCmdResetQueryPool(c, g_qpool, 0, 2);
-  vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_qpool, 0);
+  static PushC pc;
+  pc.time = t; pc.prev_time = hist_valid ? g_prev_time : t;
+  pc.w = g_fw; pc.h = g_fh; pc.out_w = (uint32_t)g_W; pc.out_h = (uint32_t)g_H;
+  pc.frame = frame_num;
+  pc.flags = (uint32_t)(hist_valid | (export_mode ? 2 : 0) | (g_nrc.enabled ? 4 : 0)
+#ifdef HALOCLINE_DEV
+             | (dev_nrc_dream ? 8 : 0)
+#endif
+             ) | ((uint32_t)act << 8);
+  pc.jx = halton(hidx, 2) - 0.5f; pc.jy = halton(hidx, 3) - 0.5f;
+  pc.scale = g_cur_scale; pc.exposure = 1.0f;
+  memcpy(pc.nrc_off, g_nrc.off16, 20);
+#ifdef HALOCLINE_DEV
+  pc.p0 = (float)spp_idx; pc.p1 = (float)spp_total;
+#endif
+  pc.p2 = 0.0f;
+  pc.sync_len = NSYNC; pc.n_dyn = n_dyn;
 
-  // === [OWNER: fluid-magma-specialist] ===
-  /* Instant (~0.005 ms) GPU-side per-act NRC weight restore on act cuts & --shot jumps -> 100% converged GI on frame 0! */
-  if (g_nrc.enabled && g_nrc.snap_ready[act] && act != g_nrc.active_snap_act) {
-    nrc_record_restore_act(c, act);
+  if (!warm_only) {
+    vkCmdResetQueryPool(c, g_qpool, 0, 2);
+    vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_qpool, 0);
+#if HALOCLINE_USE_NRC
+    if (g_nrc.enabled && g_nrc.snap_ready[act] && act != g_nrc.active_snap_act)
+      nrc_record_restore_act(c, act);
+#endif
   }
-  // === [/OWNER: fluid-magma-specialist] ===
 
-  /* === [OWNER: atlas-reef-specialist] === */
-  /* 1. Live GPU photon-splatted refractive water caustics (Acts 0, 1, Act 4 above brine t<138.2s, Acts 5, 6 — 0.2 ms!) */
-  if (act == 0 || act == 1 || (act == 4 && t < 138.2f) || act == 5 || act == 6) {
-  /* === [/OWNER: atlas-reef-specialist] === */
+  if (act <= 1 || (act == 4 && t < 138.2f) || act >= 5) {
     vkCmdFillBuffer(c, g_caust_accum.b, 0, (VkDeviceSize)CAUST_SZ * CAUST_SZ * 16u, 0);
-    vk_barrier_compute(c);
-    pc.p2 = 0.0f; /* pass 0: photon splat (512x512 refractive wave grid -> RGB spectral photons) */
-    dispatch_pipe(c, SH_BAKE_CAUSTIC, &pc, CAUST_SZ / 8u, CAUST_SZ / 8u, 1);
-    pc.p2 = 1.0f; /* pass 1: resolve into smooth RGBA16F tileable caustic map */
-    dispatch_pipe(c, SH_BAKE_CAUSTIC, &pc, CAUST_SZ / 8u, CAUST_SZ / 8u, 1);
+    vk_barrier_all(c);
+    for (int p = 0; p < 2; p++) {
+      pc.p2 = (float)p;
+      dispatch_pipe(c, SH_BAKE_CAUSTIC, &pc, CAUST_SZ / 8u, CAUST_SZ / 8u, 1);
+    }
   }
 
-  /* === [OWNER: narwhal-specialist] === */
-  /* 2a. Act 5 Articulated Cetacean GPU Vertex Skinning + Hardware BLAS Refit (< 0.06 ms!) */
-  if (act == 5) {
-    uint32_t n_skin = g_geo.ranges[MESH_DYN_NARWHAL].v_cnt * 3u;
-    PushC pc_nar = pc;
-    pc_nar.p2 = 2.0f; /* exclusive narwhal vertex-skinning pass inside SH_SIM_BOIDS */
-    dispatch_pipe(c, SH_SIM_BOIDS, &pc_nar, (n_skin + 63u) / 64u, 1, 1);
-    record_refit_blas(c, MESH_DYN_NARWHAL);
-    record_refit_blas(c, MESH_DYN_NARWHAL1);
-    record_refit_blas(c, MESH_DYN_NARWHAL2);
-    vk_barrier_compute(c);
-  }
-  /* === [/OWNER: narwhal-specialist] === */
+  if (act == 5) refit_anim_group(c, &pc, 2.0f, g_geo.ranges[MESH_DYN_NARWHAL].v_cnt * 3u, 6, 3, 0);
+  if (act == 6) refit_anim_group(c, &pc, 4.0f, g_geo.ranges[MESH_DYN_BIRD].v_cnt * 4u, 13, 4, 0);
 
-  /* === [OWNER: fauna-physics-specialist] === */
-  /* 2a-bird. Act 6 Articulated Catmull-Clark Arctic Seabird 48-Frame Physics Playback + 4-BLAS Refit (< 0.04 ms!) */
-  if (act == 6) {
-    uint32_t n_bird_v = g_geo.ranges[MESH_DYN_BIRD].v_cnt * 4u;
-    PushC pc_bird = pc;
-    pc_bird.p2 = 4.0f; /* exclusive 48-frame seabird cubic keyframe pass inside SH_SIM_BOIDS */
-    dispatch_pipe(c, SH_SIM_BOIDS, &pc_bird, (n_bird_v + 63u) / 64u, 1, 1);
-    record_refit_blas(c, MESH_DYN_BIRD);
-    record_refit_blas(c, MESH_DYN_BIRD1);
-    record_refit_blas(c, MESH_DYN_BIRD2);
-    record_refit_blas(c, MESH_DYN_BIRD3);
-    vk_barrier_compute(c);
-  }
-  /* === [/OWNER: fauna-physics-specialist] === */
-
-  /* 2. Dynamic GPU organism/particle simulation + TLAS instance generation + rebuild */
-  /* === [OWNER: kelp-specialist + narwhal-specialist] === */
-  pc.p2 = 0.0f; /* explicit reset after SH_BAKE_CAUSTIC (which leaves pc.p2 == 1.0f!) */
-  /* === [/OWNER: kelp-specialist + narwhal-specialist] === */
+  pc.p2 = 0.0f;
   dispatch_pipe(c, SH_SIM_BOIDS, &pc, (n_dyn + 63u) / 64u, 1, 1);
-  record_rebuild_tlas_dyn(c, n_dyn);
+  VkAccelerationStructureGeometryKHR gt = as_geom_inst(g_dyn_inst.addr);
+  as_cmd(c, &g_tlas_dyn, &gt, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+         VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR, n_dyn, 0);
+  vk_barrier_all(c);
 
-  /* === [OWNER: kelp-specialist] === */
-  /* 2b. Acts 0-1 Living Swaying Kelp & Gorgonian Sea-Fan GPU vertex deformation + BLAS/TLAS refit (< 0.15 ms!) */
-  if ((act == 0 || act == 1) && g_kelp_anim_v_total > 0u) {
-    PushC pc_kelp = pc;
-    pc_kelp.p2 = 1.0f;
-    pc_kelp.n_dyn = g_kelp_anim_v_total;
-    dispatch_pipe(c, SH_SIM_BOIDS, &pc_kelp, (g_kelp_anim_v_total + 63u) / 64u, 1, 1);
-    for (int k = 0; k < 6; k++) record_refit_blas(c, g_kelp_anim_meshes[k]);
-    vk_barrier_compute(c);
-    record_refit_tlas_static(c);
-  }
-  /* === [/OWNER: kelp-specialist] === */
+  if (act <= 1) refit_anim_group(c, &pc, 1.0f, g_kelp_anim_v_total, 0, 6, 1);
+  if (act == 2) refit_anim_group(c, &pc, 3.0f, g_act2_phys_v_total, 9, 4, 1);
 
-  /* === [OWNER: fauna-physics-specialist] === */
-  /* 2c. Act 2 Living XPBD Swaying Abyssal Sea-Fans & Glass Sponges Playback + BLAS/TLAS Refit (< 0.08 ms!) */
-  if (act == 2 && g_act2_phys_v_total > 0u) {
-    PushC pc_a2 = pc;
-    pc_a2.p2 = 3.0f; /* exclusive 48-frame Act 2 abyssal flora cubic keyframe pass inside SH_SIM_BOIDS */
-    dispatch_pipe(c, SH_SIM_BOIDS, &pc_a2, (g_act2_phys_v_total + 63u) / 64u, 1, 1);
-    record_refit_blas(c, MESH_SEA_FAN);
-    record_refit_blas(c, MESH_SEA_FAN1);
-    record_refit_blas(c, MESH_GLASS_SPONGE);
-    record_refit_blas(c, MESH_GLASS_SPONGE1);
-    vk_barrier_compute(c);
-    record_refit_tlas_static(c);
-  }
-  /* === [/OWNER: fauna-physics-specialist] === */
+  uint32_t gx = (g_fw + 7u) / 8u, gy = (g_fh + 7u) / 8u;
+  dispatch_pipe(c, SH_SCENE, &pc, gx, gy, 1);
 
-  /* 3. Main Hardware RT + Volumetric + Spectral Underwater + NRC Scene Pass */
-  dispatch_pipe(c, SH_SCENE, &pc, (g_fw + 7u) / 8u, (g_fh + 7u) / 8u, 1);
+  if (g_nrc.enabled && do_nrc_train)
+    nrc_record_step(c, ((g_fw + 15u) / 16u) * ((g_fh + 15u) / 16u));
 
-  /* 4. Online Tensor Core NRC training step (learns bounce radiance from sparse tiles!) */
-  if (g_nrc.enabled && do_nrc_train) {
-    uint32_t nslots = ((g_fw + 15u) / 16u) * ((g_fh + 15u) / 16u);
-    nrc_record_step(c, nslots);
-  }
+  if (warm_only) return;
 
-  /* 5. Temporal AA (or multi-spp Monte Carlo accumulation in offline export mode) */
-  dispatch_pipe(c, SH_TAA, &pc, (g_fw + 7u) / 8u, (g_fh + 7u) / 8u, 1);
-
-  /* 6. Generate mip chain of resolved HDR frame for rich bokeh DOF & 6-level bloom */
+  dispatch_pipe(c, SH_TAA, &pc, gx, gy, 1);
   gen_mips(c, &g_hist[g_hcur]);
-
-  /* 7. Bokeh DOF + Multi-level Mip Bloom */
-  dispatch_pipe(c, SH_DOF_BLOOM, &pc, (g_fw + 7u) / 8u, (g_fh + 7u) / 8u, 1);
-
-  /* 8. Final Post: ACES Filmic, Per-Act Grade, Chromatic Dispersion, Palatino SDF Titles, SDR + 16-bit Out */
+  dispatch_pipe(c, SH_DOF_BLOOM, &pc, gx, gy, 1);
   dispatch_pipe(c, SH_POST, &pc, ((uint32_t)g_W + 7u) / 8u, ((uint32_t)g_H + 7u) / 8u, 1);
-
   vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_qpool, 1);
 }
+#ifdef HALOCLINE_DEV
+#define record_frame(c, t, ex, si, st, rh, dn) record_frame_ex(c, t, ex, si, st, rh, dn, 0, g_frame_idx)
+#define record_warm(c, t, fn)                  record_frame_ex(c, t, 0, 0, 1, 1, 1, 1, fn)
+#else
+#define record_frame(c, t, ex, si, st, rh, dn) record_frame_ex(c, t, rh, dn, 0, g_frame_idx)
+#define record_warm(c, t, fn)                  record_frame_ex(c, t, 1, 1, 1, fn)
+#endif
 
-static double submit_and_time(VkCommandBuffer c) {
-  VCK(vkEndCommandBuffer(c));
-  VCK(vkResetFences(g_dev, 1, &g_fence));
-  VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, 1, &c };
-  VCK(vkQueueSubmit(g_queue, 1, &si, g_fence));
-  VCK(vkWaitForFences(g_dev, 1, &g_fence, 1, ~0ull));
+static double read_gpu_ms(void) {
   uint64_t ts[2] = { 0, 0 };
-  vkGetQueryPoolResults(g_dev, g_qpool, 0, 2, sizeof ts, ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+  vkGetQueryPoolResults(g_dev, g_qpool, 0, 2, 16, ts, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
   return (double)(ts[1] - ts[0]) * (double)g_gpup.limits.timestampPeriod * 1e-6;
 }
 
 static void render_offline_frame(float t, int reset_hist, int do_nrc) {
   g_hcur ^= 1;
-  VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-  VCK(vkBeginCommandBuffer(g_cmd, &bi));
+  vk_begin_cmd(g_cmd);
   record_frame(g_cmd, t, 0, 0, 1, reset_hist, do_nrc);
-  g_gpu_ms = submit_and_time(g_cmd);
-  g_prev_time = t;
-  g_prev_act = act_at(t);
-  g_frame_idx++;
+  vk_submit_wait(g_cmd, g_fence);
+  g_gpu_ms = read_gpu_ms();
+  g_prev_time = t; g_prev_act = act_at(t); g_frame_idx++;
 }
 
-// === [OWNER: fluid-magma-specialist + atlas-reef-specialist + fauna-physics-specialist] ===
-/* Lightweight preload-only NRC training step (runs scene + online Tensor Core train, skips TAA/DOF/Bloom/Post -> ~2x faster!) */
-static void record_nrc_warm_step(VkCommandBuffer c, float t, uint32_t warm_frame) {
-  int act = act_at(t);
-  uint32_t n_dyn = 1024u;
-  if (act == 0 || act == 1) n_dyn = 10006u;
-  else if (act == 3)        n_dyn = 4096u;
-  else if (act == 4)        n_dyn = 1280u;
-  else if (act == 5)        n_dyn = 6000u;
-  else if (act == 6)        n_dyn = 1814u;
+static void *music_preload_thread(void *arg) { (void)arg; audio_render(); return 0; }
 
-  PushC pc; memset(&pc, 0, sizeof pc);
-  pc.time      = t;
-  pc.prev_time = t;
-  pc.w         = g_fw;
-  pc.h         = g_fh;
-  pc.out_w     = (uint32_t)g_W;
-  pc.out_h     = (uint32_t)g_H;
-  pc.frame     = warm_frame;
-  pc.flags     = 4u | ((uint32_t)act << 8);
-  pc.jx        = halton((warm_frame & 63u) + 1u, 2) - 0.5f;
-  pc.jy        = halton((warm_frame & 63u) + 1u, 3) - 0.5f;
-  pc.scale     = g_cur_scale;
-  pc.exposure  = 1.0f;
-  for (int l = 0; l < 5; l++) pc.nrc_off[l] = g_nrc.off16[l];
-  pc.p1        = 1.0f;
-  pc.sync_len  = NSYNC;
-  pc.n_dyn     = n_dyn;
-
-  if (act == 0 || act == 1 || (act == 4 && t < 138.2f) || act == 5 || act == 6) {
-    vkCmdFillBuffer(c, g_caust_accum.b, 0, (VkDeviceSize)CAUST_SZ * CAUST_SZ * 16u, 0);
-    vk_barrier_compute(c);
-    pc.p2 = 0.0f; dispatch_pipe(c, SH_BAKE_CAUSTIC, &pc, CAUST_SZ / 8u, CAUST_SZ / 8u, 1);
-    pc.p2 = 1.0f; dispatch_pipe(c, SH_BAKE_CAUSTIC, &pc, CAUST_SZ / 8u, CAUST_SZ / 8u, 1);
-  }
-  if (act == 5) {
-    uint32_t n_skin = g_geo.ranges[MESH_DYN_NARWHAL].v_cnt * 3u;
-    PushC pc_nar = pc;
-    pc_nar.p2 = 2.0f;
-    dispatch_pipe(c, SH_SIM_BOIDS, &pc_nar, (n_skin + 63u) / 64u, 1, 1);
-    record_refit_blas(c, MESH_DYN_NARWHAL);
-    record_refit_blas(c, MESH_DYN_NARWHAL1);
-    record_refit_blas(c, MESH_DYN_NARWHAL2);
-    vk_barrier_compute(c);
-  }
-  if (act == 6) {
-    uint32_t n_bird_v = g_geo.ranges[MESH_DYN_BIRD].v_cnt * 4u;
-    PushC pc_bird = pc;
-    pc_bird.p2 = 4.0f;
-    dispatch_pipe(c, SH_SIM_BOIDS, &pc_bird, (n_bird_v + 63u) / 64u, 1, 1);
-    record_refit_blas(c, MESH_DYN_BIRD);
-    record_refit_blas(c, MESH_DYN_BIRD1);
-    record_refit_blas(c, MESH_DYN_BIRD2);
-    record_refit_blas(c, MESH_DYN_BIRD3);
-    vk_barrier_compute(c);
-  }
-  pc.p2 = 0.0f;
-  dispatch_pipe(c, SH_SIM_BOIDS, &pc, (n_dyn + 63u) / 64u, 1, 1);
-  record_rebuild_tlas_dyn(c, n_dyn);
-  if ((act == 0 || act == 1) && g_kelp_anim_v_total > 0u) {
-    PushC pc_kelp = pc;
-    pc_kelp.p2 = 1.0f;
-    pc_kelp.n_dyn = g_kelp_anim_v_total;
-    dispatch_pipe(c, SH_SIM_BOIDS, &pc_kelp, (g_kelp_anim_v_total + 63u) / 64u, 1, 1);
-    for (int k = 0; k < 6; k++) record_refit_blas(c, g_kelp_anim_meshes[k]);
-    vk_barrier_compute(c);
-    record_refit_tlas_static(c);
-  }
-  if (act == 2 && g_act2_phys_v_total > 0u) {
-    PushC pc_a2 = pc;
-    pc_a2.p2 = 3.0f;
-    dispatch_pipe(c, SH_SIM_BOIDS, &pc_a2, (g_act2_phys_v_total + 63u) / 64u, 1, 1);
-    record_refit_blas(c, MESH_SEA_FAN);
-    record_refit_blas(c, MESH_SEA_FAN1);
-    record_refit_blas(c, MESH_GLASS_SPONGE);
-    record_refit_blas(c, MESH_GLASS_SPONGE1);
-    vk_barrier_compute(c);
-    record_refit_tlas_static(c);
-  }
-  dispatch_pipe(c, SH_SCENE, &pc, (g_fw + 7u) / 8u, (g_fh + 7u) / 8u, 1);
-  uint32_t nslots = ((g_fw + 15u) / 16u) * ((g_fh + 15u) / 16u);
-  nrc_record_step(c, nslots);
-}
-// === [/OWNER: fluid-magma-specialist + atlas-reef-specialist + fauna-physics-specialist] ===
-
-/* ---- Background soundtrack rendering thread ---- */
-static void *music_preload_thread(void *arg) {
-  (void)arg;
-  audio_render();
-  return 0;
-}
-
-/* ---- Vulkan Initialization ---- */
+/* ---- Compact Vulkan Initialization ---- */
 static void vulkan_init(void) {
   vk_load_global();
-  const char *iexts[2] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XLIB_SURFACE_EXTENSION_NAME };
-  VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, 0, "HALOCLINE", 1, "HALOCLINE", 1, VK_API_VERSION_1_3 };
+  static const char *const iexts[2] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XLIB_SURFACE_EXTENSION_NAME };
+  static const VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_3 };
   VkInstanceCreateInfo ici = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, 0, 0, &app, 0, 0, g_headless ? 0u : 2u, iexts };
   VCK(vkCreateInstance(&ici, 0, &g_inst));
   vk_load_instance(g_inst);
@@ -1000,25 +791,19 @@ static void vulkan_init(void) {
     VCK(vkCreateXlibSurfaceKHR(g_inst, &sci, 0, &g_surf));
   }
 
-  /* Pick the discrete RTX GPU (never accidentally choose the integrated CPU iGPU!) */
-  uint32_t ng = 0;
-  vkEnumeratePhysicalDevices(g_inst, &ng, 0);
-  VkPhysicalDevice gpus[8]; if (ng > 8) ng = 8;
+  uint32_t ng = 8; VkPhysicalDevice gpus[8];
   vkEnumeratePhysicalDevices(g_inst, &ng, gpus);
   g_gpu = gpus[0];
   for (uint32_t i = 0; i < ng; i++) {
-    VkPhysicalDeviceProperties p; vkGetPhysicalDeviceProperties(gpus[i], &p);
-    if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) { g_gpu = gpus[i]; break; }
+    vkGetPhysicalDeviceProperties(gpus[i], &g_gpup);
+    if (g_gpup.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) { g_gpu = gpus[i]; break; }
   }
   vkGetPhysicalDeviceProperties(g_gpu, &g_gpup);
   vkGetPhysicalDeviceMemoryProperties(g_gpu, &g_memp);
 
-  /* Find queue family with compute + graphics (+ present if windowed) */
-  uint32_t nq = 0;
-  vkGetPhysicalDeviceQueueFamilyProperties(g_gpu, &nq, 0);
-  VkQueueFamilyProperties qp[16]; if (nq > 16) nq = 16;
+#ifdef HALOCLINE_DEV
+  uint32_t nq = 16; VkQueueFamilyProperties qp[16];
   vkGetPhysicalDeviceQueueFamilyProperties(g_gpu, &nq, qp);
-  g_qfam = 0;
   for (uint32_t i = 0; i < nq; i++) {
     VkBool32 sup = 1;
     if (!g_headless) vkGetPhysicalDeviceSurfaceSupportKHR(g_gpu, i, g_surf, &sup);
@@ -1026,39 +811,56 @@ static void vulkan_init(void) {
       g_qfam = i; break;
     }
   }
+#endif
 
-  /* Check NV cooperative vector availability */
   int have_cv = 0;
+#if HALOCLINE_USE_NRC
   uint32_t ne = 0;
   vkEnumerateDeviceExtensionProperties(g_gpu, 0, &ne, 0);
   VkExtensionProperties *ep = (VkExtensionProperties *)malloc(ne * sizeof *ep);
   vkEnumerateDeviceExtensionProperties(g_gpu, 0, &ne, ep);
   for (uint32_t i = 0; i < ne; i++)
-    if (!strcmp(ep[i].extensionName, VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME)) have_cv = 1;
-  free(ep);
+    if (!memcmp(ep[i].extensionName, VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME, sizeof(VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME))) have_cv = 1;
+  SHIP_FREE(ep);
 #ifdef HALOCLINE_DEV
   if (dev_no_nrc) have_cv = 0;
 #endif
+#endif
 
-  const char *dexts[8]; uint32_t nd = 0;
+#ifdef HALOCLINE_DEV
+  const char *dexts[6]; uint32_t nd = 0;
   if (!g_headless) dexts[nd++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
   dexts[nd++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
   dexts[nd++] = VK_KHR_RAY_QUERY_EXTENSION_NAME;
   dexts[nd++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
+#if HALOCLINE_USE_NRC
   if (have_cv) dexts[nd++] = VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME;
+#endif
+#else
+  static const char *const dexts[] = {
+    VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+    VK_KHR_RAY_QUERY_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
+#if HALOCLINE_USE_NRC
+    VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
+#endif
+  };
+  uint32_t nd = 4u + (uint32_t)have_cv;
+#endif
+#if HALOCLINE_USE_NRC
+  static const VkPhysicalDeviceCooperativeVectorFeaturesNV f_cv = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV, 0, 1, 1 };
+#endif
+  static VkPhysicalDeviceRayQueryFeaturesKHR f_rq = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, 0, 1 };
+  static const VkPhysicalDeviceAccelerationStructureFeaturesKHR f_as = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &f_rq, 1 };
+  static const VkPhysicalDeviceVulkan13Features f13 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = (void *)&f_as, .synchronization2 = 1, .maintenance4 = 1 };
+  static const VkPhysicalDeviceVulkan12Features f12 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = (void *)&f13,
+    .shaderFloat16 = 1, .bufferDeviceAddress = 1, .vulkanMemoryModel = 1, .vulkanMemoryModelDeviceScope = 1 };
+  static const VkPhysicalDeviceFeatures2 f2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = (void *)&f12,
+    .features = { .samplerAnisotropy = 1, .shaderInt64 = 1 } };
+#if HALOCLINE_USE_NRC
+  f_rq.pNext = have_cv ? (void *)&f_cv : 0;
+#endif
 
-  VkPhysicalDeviceCooperativeVectorFeaturesNV f_cv = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV, 0, 1, 1 };
-  VkPhysicalDeviceRayQueryFeaturesKHR f_rq = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, have_cv ? &f_cv : 0, 1 };
-  VkPhysicalDeviceAccelerationStructureFeaturesKHR f_as = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &f_rq, 1, 0, 0, 0, 0 };
-  VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &f_as };
-  f13.synchronization2 = 1; f13.maintenance4 = 1;
-  VkPhysicalDeviceVulkan12Features f12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13 };
-  f12.bufferDeviceAddress = 1; f12.shaderFloat16 = 1; f12.vulkanMemoryModel = 1; f12.vulkanMemoryModelDeviceScope = 1;
-  VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f12 };
-  f2.features.shaderInt64 = 1;
-  f2.features.samplerAnisotropy = 1;
-
-  float prio = 1.0f;
+  static const float prio = 1.0f;
   VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, 0, 0, g_qfam, 1, &prio };
   VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, 1, &qci, 0, 0, nd, dexts, 0 };
   VCK(vkCreateDevice(g_gpu, &dci, 0, &g_dev));
@@ -1067,158 +869,97 @@ static void vulkan_init(void) {
 
   VkCommandPoolCreateInfo cpi = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, 0, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, g_qfam };
   VCK(vkCreateCommandPool(g_dev, &cpi, 0, &g_cpool));
-  VkCommandBufferAllocateInfo cbai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 0, g_cpool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 };
-  VCK(vkAllocateCommandBuffers(g_dev, &cbai, &g_cmd));
+  VkCommandBufferAllocateInfo cbai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 0, g_cpool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 2 };
+  VCK(vkAllocateCommandBuffers(g_dev, &cbai, g_cmds));
 
-  VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, 0, VK_FENCE_CREATE_SIGNALED_BIT };
+  static const VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, 0, VK_FENCE_CREATE_SIGNALED_BIT };
   VCK(vkCreateFence(g_dev, &fci, 0, &g_fence));
   VCK(vkCreateFence(g_dev, &fci, 0, &g_fence_ot));
-  VkSemaphoreCreateInfo smci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+  static const VkSemaphoreCreateInfo smci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
   VCK(vkCreateSemaphore(g_dev, &smci, 0, &g_sem_acq));
   for (int i = 0; i < 8; i++) VCK(vkCreateSemaphore(g_dev, &smci, 0, &g_sem_done[i]));
 
-  VkQueryPoolCreateInfo qpi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, 0, 0, VK_QUERY_TYPE_TIMESTAMP, 4, 0 };
+  static const VkQueryPoolCreateInfo qpi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, 0, 0, VK_QUERY_TYPE_TIMESTAMP, 4, 0 };
   VCK(vkCreateQueryPool(g_dev, &qpi, 0, &g_qpool));
 
-  VkSamplerCreateInfo sri = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, 0, 0,
+  static const VkSamplerCreateInfo sri0 = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, 0, 0,
     VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_LINEAR,
     VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT,
     0, 1, 16.0f, 0, VK_COMPARE_OP_ALWAYS, 0, 16.0f, VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, 0 };
+  VkSamplerCreateInfo sri = sri0;
   VCK(vkCreateSampler(g_dev, &sri, 0, &g_smp_rep));
   sri.addressModeU = sri.addressModeV = sri.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   sri.anisotropyEnable = 0; sri.maxAnisotropy = 1.0f;
   VCK(vkCreateSampler(g_dev, &sri, 0, &g_smp_clamp));
-  // === [OWNER: fluid-magma-specialist] ===
-  sri.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+#if !HALOCLINE_NO_FLUID_SIM
   sri.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-  sri.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   VCK(vkCreateSampler(g_dev, &sri, 0, &g_smp_plume));
-  // === [/OWNER: fluid-magma-specialist] ===
+#endif
 
-  // === [OWNER: fluid-magma-specialist] ===
-  VkDescriptorPoolSize dps[4] = {
-    { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 128 },
-    { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 128 },
-    { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128 },
-    { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 16 }
+  static const VkDescriptorPoolSize dps[4] = {
+    { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 128 }, { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 128 },
+    { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128 }, { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 16 }
   };
-  VkDescriptorPoolCreateInfo dpci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 16, 4, dps };
-  // === [/OWNER: fluid-magma-specialist] ===
+  static const VkDescriptorPoolCreateInfo dpci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 16, 4, dps };
   VCK(vkCreateDescriptorPool(g_dev, &dpci, 0, &g_dpool));
 
   g_staging = vk_mkbuf(STAGING_SZ, 1);
   make_swapchain();
 
-  /* Unified 36-binding descriptor set layout */
-  VkDescriptorSetLayoutBinding b[36];
-  static const VkDescriptorType types[36] = {
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, /* 0 uNoise3D */
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, /* 1 uPlume3D */
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, /* 2 uCaustic */
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, /* 3 uWorldMap */
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, /* 4 uFontSDF */
-    VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, /* 5 uTLASStatic */
-    VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, /* 6 uTLASDyn */
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, /* 7 bGeoVert */
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, /* 8 bGeoIdx */
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, /* 9 bMeshRange */
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, /* 10 bDynInst */
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, /* 11 bBoids */
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, /* 12 bCaustAccum */
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  /* 13 imgNoise3D */
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  /* 14 imgPlume3D */
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  /* 15 imgCaustic */
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  /* 16 imgWorldMap */
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  /* 17 imgScene */
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  /* 18 imgAux */
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, /* 19 uScene */
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, /* 20 uHistory */
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  /* 21 imgTAA */
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, /* 22 uTAA */
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  /* 23 imgBloom */
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, /* 24 uBloom */
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  /* 25 imgFinal */
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  /* 26 imgFinal16 */
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, /* 27 bNrcW16 */
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, /* 28 bNrcB16 */
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, /* 29 bNrcSF */
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, /* 30 bNrcST */
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, /* 31 bSync */
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, /* 32 uMatAlb (2048^2 x 8 mipmapped PBR albedo+AO) */
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, /* 33 uMatNrm (2048^2 x 8 mipmapped Sobel normals+rough+aux) */
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  /* 34 imgMatAlb */
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE   /* 35 imgMatNrm */
+  static const VkDescriptorType K2T[7] = {
+    0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
   };
-  for (uint32_t i = 0; i < 36; i++)
-    b[i] = (VkDescriptorSetLayoutBinding){ i, types[i], 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 };
+  static VkDescriptorSetLayoutBinding b[36];
+  for (uint32_t i = 0; i < 36; i++) {
+    b[i].binding = i; b[i].descriptorType = K2T[DESC_KIND[i]];
+    b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+  }
   VkDescriptorSetLayoutCreateInfo dli = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 36, b };
   VCK(vkCreateDescriptorSetLayout(g_dev, &dli, 0, &g_dsl));
-  VkPushConstantRange pr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushC) };
+  static const VkPushConstantRange pr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushC) };
   VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 1, &g_dsl, 1, &pr };
   VCK(vkCreatePipelineLayout(g_dev, &pli, 0, &g_pl));
   VkDescriptorSetLayout dls[2] = { g_dsl, g_dsl };
   VkDescriptorSetAllocateInfo dai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, g_dpool, 2, dls };
   VCK(vkAllocateDescriptorSets(g_dev, &dai, g_ds));
-  // === [OWNER: fluid-magma-specialist] ===
+#if !HALOCLINE_NO_FLUID_SIM
   VCK(vkAllocateDescriptorSets(g_dev, &dai, g_ds_magma));
-  // === [/OWNER: fluid-magma-specialist] ===
-
-  /* Remember cooperative vector capability for NRC init */
+#endif
   g_nrc.enabled = have_cv;
 }
 
 /* ---- Full Preload Sequence ---- */
 static void preload_all(void) {
+#ifdef HALOCLINE_DEV
   double t0 = now_sec();
+#endif
   draw_loading(0.05f);
 
-  /* 1. Start soundtrack synthesis asynchronously on CPU threads while GPU & shaders prepare */
   pthread_t mus_thr;
   pthread_create(&mus_thr, 0, music_preload_thread, 0);
 
-  /* 2. Compile the 9 main compute shaders in parallel using libshaderc.so.1 */
+  /* Compile 9 main compute shaders in parallel via pthread par_for (zero OpenMP!) */
   int use_nrc = g_nrc.enabled;
-  VkShaderModule sms[9];
-  #pragma omp parallel for schedule(dynamic) num_threads(9)
-  for (int i = 0; i < 9; i++) {
-    int want_nrc = (i == SH_SCENE) && use_nrc;
-    const char *defs = (i == SH_SCENE && use_nrc) ? "#define USE_NRC 1\n" : "";
-    sms[i] = vk_compile_stage(i, SH_FILES[i], 1, want_nrc, defs);
-  }
-  VkComputePipelineCreateInfo pci[9];
-  for (int i = 0; i < 9; i++) {
-    pci[i] = (VkComputePipelineCreateInfo){
-      VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, 0, 0,
-      { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, 0, 0, VK_SHADER_STAGE_COMPUTE_BIT, sms[i], "main", 0 },
-      g_pl, 0, -1
-    };
-  }
-  VCK(vkCreateComputePipelines(g_dev, 0, 9, pci, 0, g_pipes));
-  for (int i = 0; i < 9; i++) vkDestroyShaderModule(g_dev, sms[i], 0);
+  shaderc_init_api();
+  ShCompileJob shj = { .use_nrc = use_nrc };
+  par_for(9, 9, compile_main_stage_fn, &shj);
+  vk_mkpipes(&g_pl, 0, shj.sms, 9, g_pipes);
   draw_loading(0.25f);
 
-  /* 3. Bake Palatino SDF title atlas via FreeType & upload */
-  {
-    float *sdf = bake_font_sdf_atlas();
-    g_fontsdf = vk_mkimg(FONT_W, FONT_H, 1, VK_FORMAT_R32_SFLOAT, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    size_t bytes = (size_t)FONT_W * FONT_H * sizeof(float);
-    memcpy(g_staging.map, sdf, bytes);
-    free(sdf);
-    VkCommandBuffer c = vk_oneshot_begin();
-    img_bar(c, g_fontsdf.i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 1);
-    VkBufferImageCopy cp = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { FONT_W, FONT_H, 1 } };
-    vkCmdCopyBufferToImage(c, g_staging.b, g_fontsdf.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
-    img_bar(c, g_fontsdf.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, 0, 1);
-    vk_oneshot_end(c);
-  }
+  /* Palatino SDF title atlas */
+  float *sdf = bake_font_sdf_atlas();
+  g_fontsdf = vk_mkimg(FONT_W, FONT_H, 1, VK_FORMAT_R32_SFLOAT, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+  vk_upload_img(&g_fontsdf, sdf, (size_t)FONT_W * FONT_H * sizeof(float));
+  SHIP_FREE(sdf);
   draw_loading(0.40f);
 
-  /* 4. Generate all procedural 3D meshes & build BLASes + static & dynamic TLASes */
-  /* === [OWNER: fauna-physics-specialist] === */
+  /* Generate procedural 3D meshes & build BLASes + static & dynamic TLASes */
+#ifdef HALOCLINE_DEV
   double t_geo0 = now_sec();
-  /* === [/OWNER: fauna-physics-specialist] === */
+#endif
   generate_all_geometry();
-  /* === [OWNER: fauna-physics-specialist] === */
 #ifdef HALOCLINE_DEV
   fprintf(stderr, "[RAM-PRECOMPUTE #3 Subdiv] coarse_q=%u -> fine_tris=%u | peak_RAM=%.2f KB\n",
           g_subdiv_total_coarse_q, g_subdiv_total_fine_tri, (double)g_subdiv_peak_ram_bytes / 1024.0);
@@ -1226,280 +967,223 @@ static void preload_all(void) {
           (double)g_phys_peak_ram_bytes / (1024.0 * 1024.0),
           (double)g_phys_vram_bytes / (1024.0 * 1024.0), now_sec() - t_geo0);
   dev_audit_act5_narwhal_clearance();
-#else
-  (void)t_geo0;
 #endif
-  /* === [/OWNER: fauna-physics-specialist] === */
-  /* === [OWNER: kelp-specialist] === */
-  /* Append read-only rest-pose vertices for Acts 0-1 animated kelp & sea-fans inside g_geo_vert
-   * (strictly after g_narwhal_rest_voff rest block appended inside generate_all_geometry -> disjoint offsets!) */
   g_kelp_rest_off = g_geo.nv;
-  {
-    uint32_t kelp_vsum = 0;
-    for (int k = 0; k < 6; k++) kelp_vsum += g_geo.ranges[g_kelp_anim_meshes[k]].v_cnt;
-    geo_reserve_v(kelp_vsum);
-    for (int k = 0; k < 6; k++) {
-      MeshRange *mr = &g_geo.ranges[g_kelp_anim_meshes[k]];
-      memcpy(g_geo.verts + g_geo.nv, g_geo.verts + mr->v_off, (size_t)mr->v_cnt * sizeof(GeoVert));
-      g_geo.nv += mr->v_cnt;
-    }
-    g_kelp_anim_v_total = kelp_vsum;
+  uint32_t kelp_vsum = 0;
+  for (int k = 0; k < 6; k++) kelp_vsum += g_geo.ranges[ANIM_MESHES[k]].v_cnt;
+  geo_reserve_v(kelp_vsum);
+  for (int k = 0; k < 6; k++) {
+    MeshRange *mr = &g_geo.ranges[ANIM_MESHES[k]];
+    memcpy(g_geo.verts + g_geo.nv, g_geo.verts + mr->v_off, (size_t)mr->v_cnt * sizeof(GeoVert));
+    g_geo.nv += mr->v_cnt;
   }
-  /* === [/OWNER: kelp-specialist] === */
-  g_geo_vert   = vk_mkbuf((VkDeviceSize)g_geo.nv * sizeof(GeoVert), 0);
-  g_geo_idx    = vk_mkbuf((VkDeviceSize)g_geo.ni * sizeof(uint32_t), 0);
-  g_mesh_range = vk_mkbuf(sizeof(g_geo.ranges), 0);
-  vk_upload(&g_geo_vert, g_geo.verts, (VkDeviceSize)g_geo.nv * sizeof(GeoVert));
-  vk_upload(&g_geo_idx, g_geo.idx, (VkDeviceSize)g_geo.ni * sizeof(uint32_t));
-  vk_upload(&g_mesh_range, g_geo.ranges, sizeof(g_geo.ranges));
+  g_kelp_anim_v_total = kelp_vsum;
 
-  for (int m = 0; m < MESH_COUNT; m++) build_blas(m);
+  struct { VkBuf *b; const void *src; VkDeviceSize sz; } gbufs[3] = {
+    { &g_geo_vert,   g_geo.verts,  (VkDeviceSize)g_geo.nv * sizeof(GeoVert) },
+    { &g_geo_idx,    g_geo.idx,    (VkDeviceSize)g_geo.ni * sizeof(uint32_t) },
+    { &g_mesh_range, g_geo.ranges, sizeof(g_geo.ranges) }
+  };
+  for (int i = 0; i < 3; i++) { *gbufs[i].b = vk_mkbuf(gbufs[i].sz, 0); vk_upload(gbufs[i].b, gbufs[i].src, gbufs[i].sz); }
 
-  /* Build static TLAS from g_geo.insts */
-  {
-    VkAccelerationStructureInstanceKHR *inst = (VkAccelerationStructureInstanceKHR *)calloc(g_geo.ninst, sizeof *inst);
-    for (uint32_t i = 0; i < g_geo.ninst; i++) {
-      memcpy(&inst[i].transform, g_geo.insts[i].m, 48);
-      inst[i].instanceCustomIndex = g_geo.insts[i].custom_idx;
-      inst[i].mask = 0xFF;
-      inst[i].instanceShaderBindingTableRecordOffset = 0;
-      inst[i].flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
-      inst[i].accelerationStructureReference = g_blas[g_geo.insts[i].blas_id].addr;
-    }
-    g_static_inst_buf = vk_mkbuf((VkDeviceSize)g_geo.ninst * sizeof *inst, 0);
-    vk_upload(&g_static_inst_buf, inst, (VkDeviceSize)g_geo.ninst * sizeof *inst);
-    free(inst);
-    init_tlas(&g_tlas_static, g_static_inst_buf.addr, g_geo.ninst, 0);
+  for (int m = 0; m < MESH_COUNT; m++) {
+    VkAccelerationStructureGeometryKHR g = as_geom_tri(m);
+    as_init(&g_blas[m], &g, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+            VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | (is_anim_blas(m) ? VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR : 0u),
+            g_geo.ranges[m].i_cnt / 3u);
   }
 
-  /* Dynamic instance & boids buffers + initial empty dynamic TLAS */
-  g_dyn_inst    = vk_mkbuf((VkDeviceSize)N_DYN_MAX * sizeof(VkAccelerationStructureInstanceKHR), 0);
-  g_boids       = vk_mkbuf((VkDeviceSize)N_DYN_MAX * 48u, 0);
-  g_caust_accum = vk_mkbuf((VkDeviceSize)CAUST_SZ * CAUST_SZ * 16u, 0);
-  vk_zero(&g_dyn_inst); vk_zero(&g_boids); vk_zero(&g_caust_accum);
-  init_tlas(&g_tlas_dyn, g_dyn_inst.addr, N_DYN_MAX, 1);
+  VkAccelerationStructureInstanceKHR *inst = (VkAccelerationStructureInstanceKHR *)calloc(g_geo.ninst, sizeof *inst);
+  for (uint32_t i = 0; i < g_geo.ninst; i++) {
+    memcpy(&inst[i].transform, g_geo.insts[i].m, 48);
+    inst[i].instanceCustomIndex = g_geo.insts[i].custom_idx;
+    inst[i].mask = 0xFF;
+    inst[i].flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+    inst[i].accelerationStructureReference = g_blas[g_geo.insts[i].blas_id].addr;
+  }
+  g_static_inst_buf = vk_mkbuf((VkDeviceSize)g_geo.ninst * sizeof *inst, 0);
+  vk_upload(&g_static_inst_buf, inst, (VkDeviceSize)g_geo.ninst * sizeof *inst);
+  SHIP_FREE(inst);
+  VkAccelerationStructureGeometryKHR gts = as_geom_inst(g_static_inst_buf.addr);
+  as_init(&g_tlas_static, &gts, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+          VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR, g_geo.ninst);
 
-  free(g_geo.verts); free(g_geo.idx); free(g_geo.insts);
+  struct { VkBuf *b; VkDeviceSize sz; } zbufs[3] = {
+    { &g_dyn_inst,    (VkDeviceSize)N_DYN_MAX * sizeof(VkAccelerationStructureInstanceKHR) },
+    { &g_boids,       (VkDeviceSize)N_DYN_MAX * 48u },
+    { &g_caust_accum, (VkDeviceSize)CAUST_SZ * CAUST_SZ * 16u }
+  };
+  for (int i = 0; i < 3; i++) *zbufs[i].b = vk_mkbuf(zbufs[i].sz, 0);
+  VkCommandBuffer c0 = vk_oneshot_begin();
+  for (int i = 0; i < 3; i++) vkCmdFillBuffer(c0, zbufs[i].b->b, 0, VK_WHOLE_SIZE, 0);
+  vk_oneshot_end(c0);
+  VkAccelerationStructureGeometryKHR gtd = as_geom_inst(g_dyn_inst.addr);
+  as_init(&g_tlas_dyn, &gtd, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+          VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR, N_DYN_MAX);
+  SHIP_FREE(g_geo.verts); SHIP_FREE(g_geo.idx); SHIP_FREE(g_geo.insts);
   draw_loading(0.60f);
 
-  /* 5. Allocate 256^3 3D volumes, 2048^2x10 mipmapped PBR material atlas, 3D Navier-Stokes plume, caustic map, world map, sync buffer, NRC & render targets */
+  /* Table-driven allocation of all baked volumes, 4096^2x10 PBR atlas (13 mips), 1024^2 caustic map */
+  static const struct { uint16_t w, h, d; uint8_t l, m, rgba8; } simg_cfg[IMG_STATIC_CNT] = {
+    { 256, 256, 256, 1, 1, 0 },
+    { 256, 256, 256, 1, 1, 0 },
+    { CAUST_SZ, CAUST_SZ, 1, 1, 1, 0 },
+    { MAT_SZ, MAT_SZ, 1, MAT_LAYERS, MAT_MIPS, 1 },
+    { MAT_SZ, MAT_SZ, 1, MAT_LAYERS, MAT_MIPS, 1 },
+#if !HALOCLINE_NO_FLUID_SIM
+    { FLUID_NX, FLUID_NY, FLUID_NZ, 1, 1, 0 },
+#endif
+  };
   VkImageUsageFlags u_rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-  g_noise3d  = vk_mkimg(256, 256, 256, VK_FORMAT_R16G16B16A16_SFLOAT, 1, u_rw);
-  g_plume3d  = vk_mkimg(256, 256, 256, VK_FORMAT_R16G16B16A16_SFLOAT, 1, u_rw);
-  // === [OWNER: fluid-magma-specialist] ===
-  g_fluid3d  = vk_mkimg(FLUID_NX, FLUID_NY, FLUID_NZ, VK_FORMAT_R16G16B16A16_SFLOAT, 1, u_rw);
-  // === [/OWNER: fluid-magma-specialist] ===
-  g_caustic  = vk_mkimg(CAUST_SZ, CAUST_SZ, 1, VK_FORMAT_R16G16B16A16_SFLOAT, 1, u_rw);
-  g_worldmap = vk_mkimg(1024, 1024, 1, VK_FORMAT_R16G16B16A16_SFLOAT, 1, u_rw);
-  g_mat_alb  = vk_mkimg_arr(MAT_SZ, MAT_SZ, MAT_LAYERS, VK_FORMAT_R8G8B8A8_UNORM, MAT_MIPS, u_rw);
-  g_mat_nrm  = vk_mkimg_arr(MAT_SZ, MAT_SZ, MAT_LAYERS, VK_FORMAT_R8G8B8A8_UNORM, MAT_MIPS, u_rw);
-  g_sync_buf = vk_mkbuf((VkDeviceSize)SYNC_BUF_UINTS * 4u, 1); /* host-visible coherent for instant dev stat readback & upload */
+  for (int i = 0; i < IMG_STATIC_CNT; i++)
+    g_simg[i] = vk_mkimg_ex(simg_cfg[i].w, simg_cfg[i].h, simg_cfg[i].d, simg_cfg[i].l,
+                            simg_cfg[i].rgba8 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT,
+                            simg_cfg[i].m, u_rw);
+
+  g_sync_buf = vk_mkbuf((VkDeviceSize)SYNC_BUF_UINTS * 4u, 1);
   memset(g_sync_buf.map, 0, (size_t)SYNC_BUF_UINTS * 4u);
-  /* Write the 3 dynamic BLAS 64-bit addresses + exact 24 chimney vent mouths right after sync data */
-  {
-    uint64_t *addrs = (uint64_t *)((uint32_t *)g_sync_buf.map + SYNC_HDR_FLOATS);
-    addrs[0] = g_blas[MESH_DYN_FISH].addr;
-    addrs[1] = g_blas[MESH_DYN_MANTA].addr;
-    addrs[2] = g_blas[MESH_DYN_CRYSTAL].addr;
-    addrs[3] = g_blas[MESH_DYN_NARWHAL].addr;
-    /* === [OWNER: magma-cryo-designer] === */
-    addrs[8] = g_blas[MESH_DYN_BUBBLE].addr;  /* syncRaw[SYNC_HDR_FLOATS + 16u/+17u] */
-    /* === [/OWNER: magma-cryo-designer] === */
-    /* === [OWNER: halocline-designer] === */
-    addrs[9] = g_blas[MESH_DYN_VSQUID].addr;  /* syncRaw[SYNC_HDR_FLOATS + 18u/+19u] */
-    /* === [/OWNER: halocline-designer] === */
-    /* === [OWNER: aurora-optics-designer] === */
-    addrs[10] = g_blas[MESH_DYN_BIRD].addr;   /* syncRaw[SYNC_HDR_FLOATS + 20u/+21u] */
-    /* === [END OWNER: aurora-optics-designer] === */
-    /* === [OWNER: kelp-specialist] === */
-    {
-      uint32_t *sync_u = (uint32_t *)g_sync_buf.map + SYNC_HDR_FLOATS;
-      sync_u[22] = g_kelp_rest_off;
-      sync_u[23] = ((uint32_t)MESH_KELP3 & 0xFFFFu) | (((uint32_t)MESH_REEF_SEAFAN & 0xFFFFu) << 16);
-      sync_u[24] = ((uint32_t)MESH_REEF_SEAFAN1 & 0xFFFFu);
-      sync_u[25] = g_kelp_anim_v_total;
-    }
-    /* === [/OWNER: kelp-specialist] === */
-    /* === [OWNER: narwhal-specialist] === */
-    addrs[13] = g_blas[MESH_DYN_NARWHAL1].addr; /* syncRaw[SYNC_HDR_FLOATS + 26u/+27u] */
-    addrs[14] = g_blas[MESH_DYN_NARWHAL2].addr; /* syncRaw[SYNC_HDR_FLOATS + 28u/+29u] */
-    {
-      uint32_t *su = (uint32_t *)g_sync_buf.map + SYNC_HDR_FLOATS;
-      su[30] = g_narwhal_rest_voff;
-      su[31] = ((uint32_t)MESH_DYN_NARWHAL1 & 0xFFFFu) | (((uint32_t)MESH_DYN_NARWHAL2 & 0xFFFFu) << 16u);
-    }
-    /* === [/OWNER: narwhal-specialist] === */
-    memcpy((float *)g_sync_buf.map + SYNC_HDR_FLOATS + 32u, g_vent_mouths, sizeof g_vent_mouths);
-    /* === [OWNER: fauna-physics-specialist] === */
-    /* Dedicated syncRaw[SYNC_HDR_FLOATS + 128u..+159u] slice: 48-frame physics offsets, mesh IDs & bird BLAS addrs */
-    {
-      uint32_t *su = (uint32_t *)g_sync_buf.map + SYNC_HDR_FLOATS;
-      su[128] = g_phys_seafan0_kf_voff;
-      su[129] = g_phys_seafan1_kf_voff;
-      su[130] = g_phys_sponge_kf_voff;
-      su[131] = g_phys_bird_kf_voff;
-      su[132] = ((uint32_t)MESH_SEA_FAN1 & 0xFFFFu) | (((uint32_t)MESH_GLASS_SPONGE1 & 0xFFFFu) << 16u);
-      su[133] = ((uint32_t)MESH_DYN_BIRD1 & 0xFFFFu) | (((uint32_t)MESH_DYN_BIRD2 & 0xFFFFu) << 16u);
-      su[134] = ((uint32_t)MESH_DYN_BIRD3 & 0xFFFFu);
-      su[135] = g_act2_phys_v_total;
-      addrs[68] = g_blas[MESH_DYN_BIRD1].addr; /* syncRaw[SYNC_HDR_FLOATS + 136u/+137u] */
-      addrs[69] = g_blas[MESH_DYN_BIRD2].addr; /* syncRaw[SYNC_HDR_FLOATS + 138u/+139u] */
-      addrs[70] = g_blas[MESH_DYN_BIRD3].addr; /* syncRaw[SYNC_HDR_FLOATS + 140u/+141u] */
-    }
-    /* === [/OWNER: fauna-physics-specialist] === */
-  }
+  uint32_t *su = (uint32_t *)g_sync_buf.map + SYNC_HDR_FLOATS;
+  uint64_t *addrs = (uint64_t *)su;
+  static const uint8_t bmap[12][2] = {
+    { 0, MESH_DYN_FISH }, { 1, MESH_DYN_MANTA }, { 2, MESH_DYN_CRYSTAL }, { 3, MESH_DYN_NARWHAL },
+    { 8, MESH_DYN_BUBBLE }, { 9, MESH_DYN_VSQUID }, { 10, MESH_DYN_BIRD },
+    { 13, MESH_DYN_NARWHAL1 }, { 14, MESH_DYN_NARWHAL2 },
+    { 68, MESH_DYN_BIRD1 }, { 69, MESH_DYN_BIRD2 }, { 70, MESH_DYN_BIRD3 }
+  };
+  for (int i = 0; i < 12; i++) addrs[bmap[i][0]] = g_blas[bmap[i][1]].addr;
+  su[22]  = g_kelp_rest_off;
+  su[23]  = (uint32_t)MESH_KELP3 | ((uint32_t)MESH_REEF_SEAFAN << 16);
+  su[24]  = (uint32_t)MESH_REEF_SEAFAN1;
+  su[25]  = g_kelp_anim_v_total;
+  su[30]  = g_narwhal_rest_voff;
+  su[31]  = (uint32_t)MESH_DYN_NARWHAL1 | ((uint32_t)MESH_DYN_NARWHAL2 << 16);
+  memcpy(su + 32, g_vent_mouths, sizeof g_vent_mouths);
+  su[132] = (uint32_t)MESH_SEA_FAN1 | ((uint32_t)MESH_GLASS_SPONGE1 << 16);
+  su[133] = (uint32_t)MESH_DYN_BIRD1 | ((uint32_t)MESH_DYN_BIRD2 << 16);
+  su[134] = (uint32_t)MESH_DYN_BIRD3;
+  su[135] = g_act2_phys_v_total;
 
   nrc_init(g_dev, g_dpool, use_nrc);
   resize_targets(1.0f);
 
-  /* 6. GPU Bake 256^3 Perlin-Worley noise, 256^3 plume volume, and GPU PBR material layers 2..7 */
-  {
-    PushC pc; memset(&pc, 0, sizeof pc);
-    VkCommandBuffer c = vk_oneshot_begin();
-    dispatch_pipe(c, SH_BAKE_NOISE, &pc, 256 / 4, 256 / 4, 256 / 4);
-    dispatch_pipe(c, SH_BAKE_WORLD, &pc, 256 / 4, 256 / 4, 256 / 4);
-    /* === [OWNER: atlas-reef-specialist] === */
-    pc.p2 = 0.0f; dispatch_pipe(c, SH_BAKE_MATS, &pc, MAT_SZ / 8, MAT_SZ / 8, 8);
-    pc.p2 = 1.0f; dispatch_pipe(c, SH_BAKE_MATS, &pc, MAT_SZ / 8, MAT_SZ / 8, 8);
-    pc.p2 = 2.0f; dispatch_pipe(c, SH_BAKE_MATS, &pc, MAT_SZ / 8, MAT_SZ / 8, 8);
-    /* === [/OWNER: atlas-reef-specialist] === */
-    vk_oneshot_end(c);
+  /* GPU Bake 256^3 noise, 256^3 plume & 4096^2 x 10-layer PBR material atlas */
+  static PushC bpc;
+  VkCommandBuffer cb = vk_oneshot_begin();
+  dispatch_pipe(cb, SH_BAKE_NOISE, &bpc, 64, 64, 64);
+  dispatch_pipe(cb, SH_BAKE_WORLD, &bpc, 64, 64, 64);
+  for (int p = 0; p < 3; p++) {
+    bpc.p2 = (float)p;
+    dispatch_pipe(cb, SH_BAKE_MATS, &bpc, MAT_SZ / 8u, MAT_SZ / 8u, MAT_LAYERS);
   }
+#if HALOCLINE_NO_TEX_SYNTH
+  gen_mips(cb, &g_mat_alb);
+  gen_mips(cb, &g_mat_nrm);
+#endif
+  vk_oneshot_end(cb);
   draw_loading(0.74f);
 
-  /* 7. Join soundtrack thread & upload 12-channel 100 Hz audio sync table to GPU */
   pthread_join(mus_thr, 0);
   memcpy(g_sync_buf.map, audio_sync, sizeof audio_sync);
 
-  /* === [OWNER: atlas-reef-specialist] === */
-  /* 7b. RAM-Precompute #1: 16-Thread OpenMP Grey-Scott RD & 2048^2 PBR Synthesizer (Layers 0, 1, 8, 9) + Full Mip Chain */
-  {
-    TexSynthStats ts = tex_synth_generate(upload_mat_layer_2k);
-    VkCommandBuffer c = vk_oneshot_begin();
-    gen_mips(c, &g_mat_alb);
-    gen_mips(c, &g_mat_nrm);
-    vk_oneshot_end(c);
+#if !HALOCLINE_NO_TEX_SYNTH
+  TexSynthStats ts = tex_synth_generate(upload_mat_layer_2k);
+  cb = vk_oneshot_begin();
+  gen_mips(cb, &g_mat_alb);
+  gen_mips(cb, &g_mat_nrm);
+  vk_oneshot_end(cb);
 #ifdef HALOCLINE_DEV
-    fprintf(stderr, "RAM-Precompute #1 (tex_synth): %dx 2048^2 PBR layers in %.2fs (Grey-Scott RD %.2fs, upload %.2fs) | RAM %.1f MB | VRAM +%.1f MB\n",
-            ts.n_layers, ts.synth_sec, ts.rd_sec, ts.upload_sec, ts.ram_mb, ts.vram_delta_mb);
+  fprintf(stderr, "RAM-Precompute #1 (tex_synth): %dx 2048^2->4096^2 PBR layers in %.2fs (RD %.2fs, up %.2fs) | RAM %.1f MB\n",
+          ts.n_layers, ts.synth_sec, ts.rd_sec, ts.upload_sec, ts.ram_mb);
 #else
-    (void)ts;
+  (void)ts;
 #endif
-  }
-  /* === [/OWNER: atlas-reef-specialist] === */
+#endif
   draw_loading(0.82f);
 
-  // === [OWNER: fluid-magma-specialist] ===
-  /* 7c. RAM-Precompute #2: Real 3D Vorticity-Confinement Navier-Stokes Plume Volume -> GPU g_fluid3d (10.1 MiB RGBA16F!) */
-  {
-    uint16_t *fluid_fp16 = fluid_sim_bake_plume(now_sec);
-    size_t fbytes = FLUID_N * 4u * sizeof(uint16_t);
-    memcpy(g_staging.map, fluid_fp16, fbytes);
-    free(fluid_fp16);
-    VkCommandBuffer c = vk_oneshot_begin();
-    img_bar(c, g_fluid3d.i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 1);
-    VkBufferImageCopy cp = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { FLUID_NX, FLUID_NY, FLUID_NZ } };
-    vkCmdCopyBufferToImage(c, g_staging.b, g_fluid3d.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
-    img_bar(c, g_fluid3d.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, 0, 1);
-    vk_oneshot_end(c);
-  }
+#if !HALOCLINE_NO_FLUID_SIM
+  uint16_t *fluid_fp16 = fluid_sim_bake_plume(now_sec);
+  vk_upload_img(&g_fluid3d, fluid_fp16, FLUID_N * 4u * sizeof(uint16_t));
+  SHIP_FREE(fluid_fp16);
+#endif
   draw_loading(0.88f);
 
-  /* 8. RAM-Precompute #5: Pre-Warm Per-Act Tensor Core NRC Weight Snapshots (runs LAST after all PBR/Fluid/Phys assets!) */
+#if HALOCLINE_USE_NRC
   if (g_nrc.enabled) {
+#ifdef HALOCLINE_DEV
     double tw0 = now_sec();
-    static const float act_warm_t[N_ACTS][4] = {
-      {   1.5f,   8.5f,  16.5f,  24.5f }, /* Act 0: I PHOTIC */
-      {  31.0f,  38.0f,  46.0f,  54.0f }, /* Act 1: II PELAGIA */
-      {  61.0f,  69.0f,  77.0f,  84.0f }, /* Act 2: III TWILIGHT */
-      {  91.0f,  99.0f, 108.0f, 116.0f }, /* Act 3: IV MAGMA */
-      { 121.0f, 127.0f, 134.0f, 140.0f }, /* Act 4: V HALOCLINE */
-      { 143.5f, 150.0f, 157.0f, 164.0f }, /* Act 5: VI CRYOSPHERE */
-      { 169.0f, 169.5f, 170.0f, 173.0f }  /* Act 6: VII EMERGENCE */
-    };
+#endif
+    static const uint8_t a0[N_ACTS] = { 2, 31, 61, 91, 121, 144, 169 };
     for (int a = 0; a < N_ACTS; a++) {
       nrc_reset_to_init();
       int nsteps = (a == 6) ? 16 : 28;
-      /* Batch 4 warm-up steps per command buffer submit to eliminate CPU-GPU sync bubbles */
+      int dt_step = (a == 6) ? 1 : (a == 4 ? 6 : 7);
       for (int s = 0; s < nsteps; s += 4) {
-        VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-        VCK(vkBeginCommandBuffer(g_cmd, &bi));
-        int batch = (s + 4 <= nsteps) ? 4 : (nsteps - s);
-        for (int b = 0; b < batch; b++) {
+        vk_begin_cmd(g_cmd);
+        for (int b = 0; b < 4 && s + b < nsteps; b++) {
           int k = s + b;
-          /* Final 4 steps emphasize the act opening zone so frame 0 right after every cut is razor-converged! */
           int ti = (k >= nsteps - 4) ? (k & 1) : (k & 3);
-          record_nrc_warm_step(g_cmd, act_warm_t[a][ti], (uint32_t)(k * 17u + a * 31u));
+          record_warm(g_cmd, (float)(a0[a] + ti * dt_step), (uint32_t)(k * 17u + a * 31u));
         }
-        VCK(vkEndCommandBuffer(g_cmd));
-        VCK(vkResetFences(g_dev, 1, &g_fence));
-        VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, 1, &g_cmd };
-        VCK(vkQueueSubmit(g_queue, 1, &si, g_fence));
-        VCK(vkWaitForFences(g_dev, 1, &g_fence, 1, ~0ull));
+        vk_submit_wait(g_cmd, g_fence);
       }
       nrc_save_act_snapshot(a);
     }
-    g_nrc.warm_sec = now_sec() - tw0;
     g_nrc.active_snap_act = -1;
-    g_prev_act = -1;
-    g_prev_time = -10.0f;
+    g_prev_act = -1; g_prev_time = -10.0f;
 #ifdef HALOCLINE_DEV
+    g_nrc.warm_sec = now_sec() - tw0;
     fprintf(stderr, "NRC Pre-Warm: 7 per-act snapshots (28/16 steps) in %.2f s | Snapshot VRAM %.2f MiB\n",
             g_nrc.warm_sec, g_nrc.snap_vram_mb);
 #endif
   }
-  // === [/OWNER: fluid-magma-specialist] ===
+#endif
   draw_loading(0.95f);
 
-  /* 9. Probe per-act GPU time at 1.0x and spend headroom on supersampling (target ~12.5 ms/frame @ 1080p!) */
   int do_probe = !g_headless;
 #ifdef HALOCLINE_DEV
+  for (int a = 0; a < N_ACTS; a++) g_act_scale[a] = 1.0f;
   if (dev_fixed_scale > 0.0f) {
     for (int a = 0; a < N_ACTS; a++) g_act_scale[a] = dev_fixed_scale;
     do_probe = 0;
   }
 #endif
   if (do_probe) {
-    static const float probe_t[N_ACTS][2] = {
-      { 12.0f, 24.0f }, { 36.0f, 50.0f }, { 68.0f, 82.0f },
-      { 96.0f, 112.0f }, { 126.0f, 138.0f }, { 148.0f, 162.0f }, { 171.0f, 176.0f }
+    static const uint8_t probe_s[N_ACTS][2] = {
+      { 12, 24 }, { 36, 50 }, { 68, 82 }, { 96, 112 }, { 126, 138 }, { 148, 162 }, { 171, 176 }
     };
     for (int a = 0; a < N_ACTS; a++) {
       double worst = 0.0;
       for (int s = 0; s < 2; s++) {
-        render_offline_frame(probe_t[a][s], 1, 0);
+        render_offline_frame((float)probe_s[a][s], 1, 0);
         if (g_gpu_ms > worst) worst = g_gpu_ms;
       }
-      /* Budget: spend RTX 4080 SUPER headroom on crisp supersampling (target ~12.8 ms of 16.7 ms frame, up to 1.75x!) */
       float sc = (worst > 0.5) ? sqrtf(12.8f / (float)worst) : 1.25f;
       sc = floorf(sc * 8.0f) * 0.125f;
-      if (sc < 0.75f) sc = 0.75f;
-      if (sc > 1.75f) sc = 1.75f;
-      g_act_scale[a] = sc;
+      g_act_scale[a] = sc < 0.75f ? 0.75f : (sc > 1.75f ? 1.75f : sc);
     }
     resize_targets(g_act_scale[0]);
   }
 #ifdef HALOCLINE_DEV
-  else if (dev_fixed_scale > 0.0f) {
-    resize_targets(dev_fixed_scale);
-  }
-  fprintf(stderr, "HALOCLINE preloaded in %.2f s on %s (NRC %s)\n",
-          now_sec() - t0, g_gpup.deviceName, g_nrc.enabled ? "ON (Tensor Core)" : "OFF");
-#else
-  (void)t0;
+  else if (dev_fixed_scale > 0.0f) resize_targets(dev_fixed_scale);
+  fprintf(stderr, "HALOCLINE preloaded in %.2f s on %s (NRC %s, MAT %ux%u, CAUST %ux%u)\n",
+          now_sec() - t0, g_gpup.deviceName, g_nrc.enabled ? "ON (Tensor Core)" : "OFF",
+          MAT_SZ, MAT_SZ, CAUST_SZ, CAUST_SZ);
 #endif
   draw_loading(1.0f);
 }
 
 #ifdef HALOCLINE_DEV
-/* ---- Dev readback helpers (shots, sweep, nancheck, lumacheck, 4K60 32-spp export) ---- */
-static void readback_final8(uint8_t *rgb) {
+static void readback_img_to_staging(VkImage img) {
   VkCommandBuffer c = vk_oneshot_begin();
-  img_bar(c, g_final_img.i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, 1);
+  img_bar1(c, img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
   VkBufferImageCopy cp = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { (uint32_t)g_W, (uint32_t)g_H, 1 } };
-  vkCmdCopyImageToBuffer(c, g_final_img.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_staging.b, 1, &cp);
-  img_bar(c, g_final_img.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, 0, 1);
+  vkCmdCopyImageToBuffer(c, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_staging.b, 1, &cp);
+  img_bar1(c, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
   vk_oneshot_end(c);
+}
+
+static void readback_final8(uint8_t *rgb) {
+  readback_img_to_staging(g_final_img.i);
   const uint8_t *src = (const uint8_t *)g_staging.map;
   size_t npix = (size_t)g_W * (size_t)g_H;
   for (size_t i = 0; i < npix; i++) {
@@ -1510,12 +1194,7 @@ static void readback_final8(uint8_t *rgb) {
 }
 
 static void readback_final16_accum(float *acc_rgb) {
-  VkCommandBuffer c = vk_oneshot_begin();
-  img_bar(c, g_final16_img.i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, 1);
-  VkBufferImageCopy cp = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { (uint32_t)g_W, (uint32_t)g_H, 1 } };
-  vkCmdCopyImageToBuffer(c, g_final16_img.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_staging.b, 1, &cp);
-  img_bar(c, g_final16_img.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, 0, 1);
-  vk_oneshot_end(c);
+  readback_img_to_staging(g_final16_img.i);
   const uint16_t *src = (const uint16_t *)g_staging.map;
   size_t npix = (size_t)g_W * (size_t)g_H;
   #pragma omp parallel for
@@ -1527,7 +1206,6 @@ static void readback_final16_accum(float *acc_rgb) {
 }
 
 static int run_dev_headless(void) {
-  /* 1. Stills (--shot t) */
   if (dev_nshots > 0) {
     mkdir(dev_shot_dir, 0755);
     uint8_t *rgb = (uint8_t *)malloc((size_t)g_W * (size_t)g_H * 3);
@@ -1547,16 +1225,15 @@ static int run_dev_headless(void) {
     free(rgb);
   }
 
-  /* 2. Timing sweep (--sweep) */
   if (dev_sweep) {
-    double act_sum[N_ACTS] = {0}, act_max[N_ACTS] = {0};
+    double act_sum[N_ACTS] = {0}, act_max[N_ACTS] = {0}, overall_max = 0.0;
     int act_cnt[N_ACTS] = {0};
-    double overall_max = 0.0; float worst_t = 0.0f;
+    float worst_t = 0.0f;
     for (int s = 0; s < SONG_SEC; s += 2) {
       float t = (float)s + 0.5f;
       int a = act_at(t);
-      render_offline_frame(t, 1, 1); /* warm */
-      render_offline_frame(t + 1.0f / 60.0f, 0, 1); /* steady state */
+      render_offline_frame(t, 1, 1);
+      render_offline_frame(t + 1.0f / 60.0f, 0, 1);
       act_sum[a] += g_gpu_ms; act_cnt[a]++;
       if (g_gpu_ms > act_max[a]) act_max[a] = g_gpu_ms;
       if (g_gpu_ms > overall_max) { overall_max = g_gpu_ms; worst_t = t; }
@@ -1570,7 +1247,6 @@ static int run_dev_headless(void) {
     fprintf(stderr, "  Overall worst: %.2f ms at t=%.1fs\n", overall_max, worst_t);
   }
 
-  /* 3. NaN/Inf check (--nancheck t0 t1) */
   if (dev_nan_t0 >= 0.0f) {
     uint32_t *cnt = (uint32_t *)g_sync_buf.map + SYNC_HDR_FLOATS + 8;
     int nfr = (int)((dev_nan_t1 - dev_nan_t0) * 60.0f), bad = 0;
@@ -1588,7 +1264,6 @@ static int run_dev_headless(void) {
     if (bad) return 3;
   }
 
-  /* 4. Flash/strobe check (--lumacheck t0 t1) */
   if (dev_luma_t0 >= 0.0f) {
     uint32_t *cnt = (uint32_t *)g_sync_buf.map + SYNC_HDR_FLOATS + 8;
     int nfr = (int)((dev_luma_t1 - dev_luma_t0) * 60.0f);
@@ -1616,7 +1291,6 @@ static int run_dev_headless(void) {
     if (spikes) return 4;
   }
 
-  /* 5. Offline 4K60 High-Quality Export (--export dir) */
   if (dev_exp_dir) {
     mkdir(dev_exp_dir, 0755);
     if (!dev_exp_nowav && audio_pcmf) {
@@ -1640,10 +1314,9 @@ static int run_dev_headless(void) {
       memset(acc, 0, npix * 3 * sizeof(float));
       for (int s = 0; s < dev_exp_spp; s++) {
         g_hcur ^= 1;
-        VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-        VCK(vkBeginCommandBuffer(g_cmd, &bi));
+        vk_begin_cmd(g_cmd);
         record_frame(g_cmd, t, 1, s, dev_exp_spp, s == 0, s == 0);
-        submit_and_time(g_cmd);
+        vk_submit_wait(g_cmd, g_fence);
         readback_final16_accum(acc);
         g_frame_idx++;
       }
@@ -1683,10 +1356,7 @@ int main(int argc, char **argv) {
   preload_all();
 
 #ifdef HALOCLINE_DEV
-  if (g_headless) {
-    int rc = run_dev_headless();
-    _exit(rc); /* avoid NVIDIA cooperative-vector driver teardown futex hang */
-  }
+  if (g_headless) _exit(run_dev_headless());
   double t_from = dev_from, t_to = dev_to;
 #else
   double t_from = 0.0, t_to = (double)SONG_SEC;
@@ -1697,14 +1367,14 @@ int main(int argc, char **argv) {
   double ema_ms = 10.0;
 
   while (!g_quit) {
+#ifdef HALOCLINE_DEV
     double seek_d = 0.0;
     platform_poll(&seek_d);
+#else
+    platform_poll(0);
+#endif
     if (g_quit) break;
-    if (g_resized) {
-      g_resized = 0;
-      make_swapchain();
-      resize_targets(g_cur_scale);
-    }
+    if (g_resized) { g_resized = 0; make_swapchain(); resize_targets(g_cur_scale); }
     double t = audio_time();
 #ifdef HALOCLINE_DEV
     if (seek_d != 0.0) {
@@ -1727,40 +1397,35 @@ int main(int argc, char **argv) {
     }
 
     uint32_t sc_idx = 0;
-    VkResult ar = vkAcquireNextImageKHR(g_dev, g_swc, ~0ull, g_sem_acq, 0, &sc_idx);
-    if (ar == VK_ERROR_OUT_OF_DATE_KHR) { make_swapchain(); resize_targets(g_cur_scale); continue; }
+    if (vkAcquireNextImageKHR(g_dev, g_swc, ~0ull, g_sem_acq, 0, &sc_idx) == VK_ERROR_OUT_OF_DATE_KHR) {
+      make_swapchain(); resize_targets(g_cur_scale); continue;
+    }
 
     g_hcur ^= 1;
-    VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-    VCK(vkBeginCommandBuffer(g_cmd, &bi));
+    vk_begin_cmd(g_cmd);
     record_frame(g_cmd, (float)t, 0, 0, 1, 0, 1);
 
-    /* Blit final 8-bit image into swapchain image (handles RGBA->BGRA format conversion automatically!) */
-    img_bar(g_cmd, g_final_img.i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, 1);
-    img_bar(g_cmd, g_sci[sc_idx], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 1);
+    img_bar1(g_cmd, g_final_img.i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    img_bar1(g_cmd, g_sci[sc_idx], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageBlit bl = {
       { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { { 0, 0, 0 }, { g_W, g_H, 1 } },
       { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { { 0, 0, 0 }, { g_W, g_H, 1 } }
     };
     vkCmdBlitImage(g_cmd, g_final_img.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_sci[sc_idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
-    img_bar(g_cmd, g_final_img.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, 0, 1);
-    img_bar(g_cmd, g_sci[sc_idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0, 1);
+    img_bar1(g_cmd, g_final_img.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+    img_bar1(g_cmd, g_sci[sc_idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     VCK(vkEndCommandBuffer(g_cmd));
 
     VCK(vkResetFences(g_dev, 1, &g_fence));
-    VkPipelineStageFlags wait = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    static const VkPipelineStageFlags wait = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 1, &g_sem_acq, &wait, 1, &g_cmd, 1, &g_sem_done[sc_idx] };
     VCK(vkQueueSubmit(g_queue, 1, &si, g_fence));
     VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, 0, 1, &g_sem_done[sc_idx], 1, &g_swc, &sc_idx };
     vkQueuePresentKHR(g_queue, &pi);
     VCK(vkWaitForFences(g_dev, 1, &g_fence, 1, ~0ull));
 
-    uint64_t ts[2] = { 0, 0 };
-    vkGetQueryPoolResults(g_dev, g_qpool, 0, 2, sizeof ts, ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-    g_gpu_ms = (double)(ts[1] - ts[0]) * (double)g_gpup.limits.timestampPeriod * 1e-6;
+    g_gpu_ms = read_gpu_ms();
     ema_ms = ema_ms * 0.92 + g_gpu_ms * 0.08;
-
-    /* Emergency safety downscale only if sustained GPU time exceeds 15.2 ms */
     if (ema_ms > 15.2 && g_cur_scale > 0.625f
 #ifdef HALOCLINE_DEV
         && dev_fixed_scale <= 0.0f

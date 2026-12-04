@@ -1,88 +1,18 @@
-/* taa.comp — Analytic Camera-Reprojected Temporal Anti-Aliasing with YCoCg Variance Clipping
- * (real-time mode) OR exact unbiased running average across jittered spp (offline 4K60 export mode). */
+/* taa.comp — Analytic Reprojected Temporal AA with YCoCg Variance Clipping */
 layout(local_size_x = 8, local_size_y = 8) in;
 
-vec3 rgb2ycocg(vec3 c) {
-  return vec3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b,
-              0.5  * c.r - 0.5 * c.b,
-             -0.25 * c.r + 0.5 * c.g - 0.25 * c.b);
-}
-vec3 ycocg2rgb(vec3 y) {
-  float tmp = y.x - y.z;
-  return vec3(tmp + y.y, y.x + y.z, tmp - y.y);
-}
-
+vec3 r2y(vec3 c) { return vec3(.25 * c.r + .5 * c.g + .25 * c.b, .5 * (c.r - c.b), .5 * c.g - .25 * (c.r + c.b)); }
 void main() {
-  ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-  if (px.x >= int(pc.w) || px.y >= int(pc.h)) return;
-
-  vec2 invRes = 1.0 / vec2(pc.w, pc.h);
-  vec2 uv = (vec2(px) + 0.5) * invRes;
-  vec4 cur = textureLod(uScene, uv, 0.0);
-
-  bool exportMode = ((pc.flags & 2u) != 0u);
-  bool histValid  = ((pc.flags & 1u) != 0u);
-
-  if (exportMode || !histValid) {
-    /* Offline export averages frames cleanly on CPU across 32 jittered renders — pass crisp raw sample! */
-    imageStore(imgTAA, px, vec4(cur.rgb, abs(cur.a)));
-    return;
-  }
-
-  /* Analytic world-space reprojection from current camera -> previous frame camera */
-  float curDepth = abs(cur.a);
-  vec3 ro, ta; float fov, fd, ap;
-  getCamera(pc.time, ro, ta, fov, fd, ap);
-  vec3 fwd, right, up;
-  camBasis(ro, ta, fwd, right, up);
-  float aspect = float(pc.w) / float(pc.h);
-  vec2 ndc = (uv * 2.0 - 1.0) * vec2(aspect, -1.0) * tan(radians(fov) * 0.5);
-  vec3 rd = normalize(fwd + right * ndc.x + up * ndc.y);
-  vec3 wp = ro + rd * min(curDepth, 180.0);
-
-  vec3 pro, pta; float pfov, pfd, pap;
-  getCamera(pc.prev_time, pro, pta, pfov, pfd, pap);
-  vec3 pfwd, pright, pup;
-  camBasis(pro, pta, pfwd, pright, pup);
-  vec3 rel = wp - pro;
-  float pz = dot(rel, pfwd);
-  vec2 prevUV = uv;
-  bool inBounds = false;
-  if (pz > 0.05) {
-    float ptan = tan(radians(pfov) * 0.5);
-    vec2 pndc = vec2(dot(rel, pright), dot(rel, pup)) / (pz * ptan);
-    prevUV = vec2(pndc.x / aspect, -pndc.y) * 0.5 + 0.5;
-    inBounds = all(greaterThan(prevUV, vec2(0.001))) && all(lessThan(prevUV, vec2(0.999)));
-  }
-
-  /* 3x3 neighborhood YCoCg variance clamp + dynamic-organism disocclusion detection (cur.a < 0)
-   * Prevents fast-swimming fish, mantas & embers from ever fading or ghosting into background water! */
-  vec3 m1 = vec3(0.0), m2 = vec3(0.0);
-  bool nearDyn = (cur.a < 0.0);
-  for (int dy = -1; dy <= 1; dy++)
-  for (int dx = -1; dx <= 1; dx++) {
-    vec4 ns = textureLod(uScene, uv + vec2(dx, dy) * invRes, 0.0);
-    if (ns.a < 0.0) nearDyn = true;
-    vec3 s = rgb2ycocg(ns.rgb);
-    m1 += s; m2 += s * s;
-  }
-  m1 /= 9.0; m2 /= 9.0;
-  vec3 sig = sqrt(max(m2 - m1 * m1, vec3(0.0)));
-  float gamma = nearDyn ? 0.65 : 1.35;
-  vec3 cmin = m1 - sig * gamma;
-  vec3 cmax = m1 + sig * gamma;
-
-  vec3 hist = inBounds ? textureLod(uHistory, prevUV, 0.0).rgb : cur.rgb;
-  vec3 hY = clamp(rgb2ycocg(hist), cmin, cmax);
-  vec3 clampedHist = max(ycocg2rgb(hY), vec3(0.0));
-
-  /* Reject stale TAA history across the Act VI->VII ocean surface breach (y=0.0) so underwater blue NEVER smears onto open sky! */
-  bool crossingWater = (pc.time > 168.5) && ((ro.y * pro.y <= 0.0) || abs(ro.y) < 0.45);
-
-  /* Dynamic organisms & surface breach get rapid crisp response; static world enjoys buttery smooth TAA (0.14) */
-  float alpha = (!inBounds || crossingWater) ? 1.0 : (nearDyn ? 0.82 : 0.14);
-  vec3 res = mix(clampedHist, cur.rgb, alpha);
-  if (any(isnan(res)) || any(isinf(res))) res = cur.rgb;
-
-  imageStore(imgTAA, px, vec4(res, curDepth));
+  ivec2 px = ivec2(gl_GlobalInvocationID.xy); if (px.x >= int(pc.w) || px.y >= int(pc.h)) return;
+  vec2 iR = 1. / vec2(pc.w, pc.h), uv = (vec2(px) + .5) * iR; vec4 cur = textureLod(uScene, uv, 0.); float dp = abs(cur.a);
+  if ((pc.flags & 3u) != 1u) { imageStore(imgTAA, px, vec4(cur.rgb, dp)); return; }
+  vec3 ro, ta, fw, rt, up, m1 = vec3(0), m2 = vec3(0); float asp = float(pc.w) / float(pc.h), fv = getCamera(pc.time, ro, ta).x; camBasis(ro, ta, fw, rt, up);
+  vec2 nd = (uv * 2. - 1.) * vec2(asp, -1.) * tan(radians(fv) * .5); vec3 wp = ro + normalize(fw + rt * nd.x + up * nd.y) * min(dp, 180.);
+  fv = getCamera(pc.prev_time, ro, ta).x; camBasis(ro, ta, fw, rt, up); vec3 rel = wp - ro; float pz = dot(rel, fw);
+  vec2 pu = vec2(dot(rel, rt) / asp, -dot(rel, up)) / (max(pz, 1e-4) * tan(radians(fv) * .5)) * .5 + .5;
+  bool ok = pz > .05 && pu == clamp(pu, 0., 1.), nD = cur.a < 0.;
+  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { vec4 ns = textureLod(uScene, uv + vec2(i, j) * iR, 0.); nD = nD || ns.a < 0.; vec3 s = r2y(ns.rgb); m1 += s; m2 += s * s; }
+  m1 /= 9.; vec3 sg = sqrt(max(m2 / 9. - m1 * m1, 0.)) * (nD ? .7 : 1.4), cl = clamp(r2y(textureLod(uHistory, pu, 0.).rgb), m1 - sg, m1 + sg);
+  vec3 res = mix(ok ? max(cl.x + vec3(cl.y - cl.z, cl.z, -cl.y - cl.z), 0.) : cur.rgb, cur.rgb, ok ? (nD ? .8 : .1) : 1.);
+  imageStore(imgTAA, px, vec4(any(isnan(res)) || any(isinf(res)) ? cur.rgb : res, dp));
 }
