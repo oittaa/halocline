@@ -254,9 +254,9 @@ MG_NOINL void build_eroded_terrain(const int16_t *tc) {
     for (int c = 0; c < N_LAVA_TRIBS; c++) {
       const int16_t *T = g_ltrib[c];
       for (int s = 0; s <= NV_TRIB; s++) {
-        float v = (float)s / NV_TRIB, iv = 1.0f - v, wz = T[1] * 0.1f + T[2] * 0.1f * (0.3f * v + 0.7f * v * v) + T[5] * 0.01f * sinf(v * 4.5f + T[6] * 0.1f) * sinf(v * MG_PI), de = lava_river_w(wz) * 0.35f;
+        float v = (float)s / NV_TRIB, iv = 1.0f - v, wz = T[1] * 0.1f + T[2] * 0.1f * (0.3f * v + 0.7f * v * v) + 2.4f * mg_smooth(0.6f, 1.0f, v) + T[5] * 0.01f * sinf(v * 4.5f + T[6] * 0.1f) * sinf(v * MG_PI), de = lava_river_w(wz) * 0.35f;
         g_tx[c][s] = lava_river_x(wz) + T[0] * (de + (T[3] * 0.1f - de) * iv * (1.0f - 0.15f * v)); g_tz[c][s] = wz;
-        g_thw[c][s] = T[4] * 0.01f * (0.1f + 0.9f * mg_smooth(0, 0.25f, v)) * (1.0f + 0.2f * mg_smooth(0.65f, 0.85f, v) - 0.35f * mg_smooth(0.85f, 1, v));
+        g_thw[c][s] = T[4] * 0.01f * (0.1f + 0.9f * mg_smooth(0, 0.25f, v)) * (1.0f + 0.45f * mg_smooth(0.65f, 0.95f, v));
       }
       float ye = lava_river_y(g_tz[c][NV_TRIB]), yt = fmaxf(sample_tg(g, g_tx[c][0], g_tz[c][0]), ye + 3.5f);
       for (int s = 0; s <= NV_TRIB; s++) {
@@ -741,11 +741,12 @@ static void generate_all_geometry(void) {
                        mode ? sa * (mode == 2 ? 0.35f : 1) : ca * 0.5f, mode == 1 ? ca : 0.9f, mode ? (((s + v) & 1) ? 0.08f : -0.08f) : sa * 0.5f,
                        mode == 1 ? 0.85f : 1.2f, !mode ? 0.13f : (mode == 1 ? 0.05f : 0.08f), mode ? 3 : 2, mode);
       }
-      if (mode == 2) for (int s = 0; s < 2; s++) {
-        float sd = s ? 1.0f : -1.0f, pts[24], rads[8];
-        for (int i = 0; i < 8; i++) { float t = i / 7.0f; pts[3 * i] = sd * (0.25f + 0.6f * t * t); pts[3 * i + 1] = -0.25f + 2.4f * t - 0.35f * t * t * t; pts[3 * i + 2] = (s ^ (v & 1) ? -0.2f : 0.2f) + 0.25f * sinf(t * 2.5f); rads[i] = 0.03f * (1.0f - 0.5f * t); }
-        geo_col(0.95f, 0.75f, 0.3f, MAT_GLASS_SPONGE); add_tube_ex(bv, pts, rads, 8, 6, 0.05f, 0);
-        add_blob(bv, pts[21], pts[22] + 0.12f, pts[23], 0.25f, 0.3f, 0.25f, 12, 8, 0.25f);
+      if (mode == 2) for (int s = 0; s < 2 + (v & 1); s++) {
+        float sd = s == 2 ? 0.15f : (s ? 1.0f : -1.0f), h = 1.6f + 0.5f * ((s + v) % 3), pts[24], rads[8];
+        for (int i = 0; i < 8; i++) { float t = i / 7.0f; pts[3 * i] = sd * (0.2f + (0.5f + 0.25f * (v & 1)) * t * t); pts[3 * i + 1] = -0.25f + h * t - 0.3f * t * t * t; pts[3 * i + 2] = (s ^ (v & 1) ? -0.25f : 0.25f) * t + 0.25f * sinf(t * 2.5f + s); rads[i] = 0.03f * (1.0f - 0.5f * t); }
+        geo_col(0.95f, 0.35f + 0.45f * ((s + v) & 1), 0.3f + 0.5f * (s & 1), MAT_GLASS_SPONGE); add_tube_ex(bv, pts, rads, 8, 6, 0.05f, 0);
+        float br = 0.1f + 0.05f * (s & 1);
+        add_blob(bv, pts[21], pts[22] + 0.1f, pts[23], br, 0.2f + 0.05f * ((s + v) & 1), br, 10, 6, 0.3f);
       }
       geo_end_mesh(bids[v], 1);
     }
@@ -820,7 +821,7 @@ static void generate_all_geometry(void) {
       for (int iu = 0; iu <= NUR; iu++) {
         float u = (float)iu / NUR, s = u * 2.0f - 1.0f, ab = fabsf(s), af = ab / 0.75f, lat = (s < 0 ? -1.0f : 1.0f) * (ab <= 0.75f ? af * rw : rw + (ab - 0.75f) * 7.5f);
         float wx = rx + it * lat, wz = z - dr * it * lat, bed = sample_tg(&g_tg[2], wx, wz), cb = 0;
-        for (int c = 0; c < N_LAVA_TRIBS; c++) { float d2 = (wx - g_tx[c][74]) * (wx - g_tx[c][74]) + (wz - g_tz[c][74]) * (wz - g_tz[c][74]); if (d2 < 28.0f) cb += expf(-d2 * 0.15f); }
+        for (int c = 0; c < N_LAVA_TRIBS; c++) { float d2 = (wx - g_tx[c][78]) * (wx - g_tx[c][78]) + (wz - g_tz[c][78]) * (wz - g_tz[c][78]); if (d2 < 36.0f) cb += expf(-d2 * 0.12f); }
         cb = mg_clamp(cb, 0, 1);
         float wy = ab <= 0.75f ? fmaxf(ry + 0.12f * (1.0f - af * af), bed + 0.2f) : (ab <= 0.9f ? (fmaxf(ry, bed) + 0.15f) * (1.0f - cb) + (ry - 0.1f) * cb : bed - 0.5f);
         geo_col(0.95f, 0.95f, cb, MAT_MAGMA_CRUST); geo_v(wx, wy, wz, u, z + 20.0f);
@@ -840,8 +841,8 @@ static void generate_all_geometry(void) {
           float u = iu / 16.0f, s = u * 2.0f - 1.0f, ab = fabsf(s), wx = wxc + nx * s, wz = wzc + nz * s;
           float lh = ab <= 0.6f ? (0.08f + 0.1f * (1.0f - (ab / 0.6f) * (ab / 0.6f))) : (0.08f - 1.8f * (ab - 0.6f));
           float ys = yc + (-0.35f * (1.0f - sin_) + lh * sin_), dr = fabsf(wx - lava_river_x(wz)), rwz = lava_river_w(wz), ryz = lava_river_y(wz);
-          float inr = mg_smooth(rwz + 1.25f, rwz * 0.65f, dr) * mg_smooth(0.55f, 0.8f, v), sub = fmaxf(mg_smooth(rwz * 0.95f, rwz * 0.45f, dr), mg_smooth(0.85f, 1, v));
-          float ycf = ryz + 0.12f * (1.0f - mg_clamp(dr / rwz, 0, 1)) - 0.25f * fmaxf(sub, mg_smooth(0.5f, 0.8f, ab));
+          float inr = mg_smooth(rwz + 1.5f, rwz * 0.55f, dr) * mg_smooth(0.55f, 0.8f, v), sub = fmaxf(mg_smooth(rwz * 0.9f, rwz * 0.35f, dr), mg_smooth(0.85f, 1, v));
+          float ycf = ryz + 0.12f * (1.0f - mg_clamp(dr / rwz, 0, 1)) - 0.25f * fmaxf(sub, mg_smooth(0.55f, 0.85f, ab));
           geo_col(0.95f, 0.2f, inr, MAT_MAGMA_CRUST); geo_v(wx, ys + (fminf(ys, ycf) - ys) * inr, wz, u, v * 15.0f);
         }
       }
@@ -872,7 +873,9 @@ static void generate_all_geometry(void) {
     geo_grid(0, 36, 28, 0, 0); geo_grid(37u * 29u, 36, 28, 0, 1);
     geo_col(0.1f, 0.15f, 0.2f, MAT_MANTA);
     for (int s = -1; s <= 1; s += 2) add_hex_prism(bv, s * 0.45f, 0, 0.7f, -s * 0.15f, 0, 1, 0.7f, 0.08f, 0.08f, 0.5f, 0.25f);
-    add_hex_prism(bv, 0, 0, -0.7f, 0, -0.08f, -1, 2.2f, 0.15f, 0.15f, 0.15f, 0.95f);
+    float tpts[30], trads[10];
+    for (int i = 0; i < 10; i++) { float u = i / 9.0f; tpts[3 * i] = 0; tpts[3 * i + 1] = -0.05f * u; tpts[3 * i + 2] = -1.4f - 2.2f * u; trads[i] = 0.08f * (1.0f - 0.9f * u); }
+    add_tube_ex(bv, tpts, trads, 10, 6, 0, 0);
     geo_end_mesh(MESH_DYN_MANTA, 1);
 
     bv = geo_begin_mesh(MESH_DYN_VSQUID); add_mesh_blobs(bv, MESH_DYN_VSQUID);

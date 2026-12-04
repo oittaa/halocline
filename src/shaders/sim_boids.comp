@@ -83,8 +83,8 @@ void main() {
     uint lv = gRange[mid].x + li; GeoVert gv = gVerts[a2 ? lv : syncRaw[gH + 22u] + i]; vec3 p0 = gv.p_ux.xyz, n0 = gv.n_uy.xyz, pD = p0, nD = n0;
     if (a2 && i < 18432u) { if (boids[i * 2u].w == 0.) { boids[i * 2u] = vec4(p0, 1); boids[i * 2u + 1u] = vec4(n0, 0); } else { p0 = boids[i * 2u].xyz; n0 = boids[i * 2u + 1u].xyz; pD = p0; nD = n0; } }
     if (!a2 && v >= 6) {
-      float fk = float(v - 6), ax = abs(p0.x) * .33, wf = ax * ax, ph0 = gT * (1.8 + .2 * fk) + fk * 2., ph = ph0 - ax * 1.4 + p0.z * .4, sp = sin(ph), cp = cos(ph), tw = sstep(-.7, -2.8, p0.z);
-      pD += vec3(-p0.x * .1 * wf * sp * sp + cos(ph0 * .75 + p0.z) * tw * .25, sp * wf - .08 * sin(ph0) * (1. - wf) + sin(ph0 + p0.z) * tw * .35, 0);
+      float fk = float(v - 6), ax = abs(p0.x) * .33, wf = ax * ax, ph0 = gT * (1.8 + .2 * fk) + fk * 2., ph = ph0 - ax * 1.4 + p0.z * .4, sp = sin(ph), cp = cos(ph), tw = sstep(-1.4, -3.5, p0.z), tz = p0.z + 1.4;
+      pD += vec3(-p0.x * .1 * wf * sp * sp + cos(ph0 * .75 + tz * 1.1) * tw * .22, sp * wf - .08 * sin(ph0) * (1. - wf) + sin(ph0 + tz * 1.3) * tw * .28, 0);
       nD = normalize(vec3(n0.x - n0.y * sign(p0.x) * (2. * ax * sp - 1.4 * wf * cp) * .33, n0.y, n0.z - n0.y * wf * cp * .4));
     } else {
       int pk = (a2 ? 6 : 0) + v; bool kp = pk < 4; float h0 = p0.y - (kp ? .15 : .12);
