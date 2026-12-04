@@ -29,6 +29,7 @@ static double now_sec(void) {
   return ts.tv_sec + ts.tv_nsec * 1e-9;
 }
 
+#ifndef _OPENMP
 /* Tiny dynamic work-stealing pthread parallel-for helper (zero OpenMP dependency!) */
 typedef struct { int next, n; void (*fn)(int, void *); void *ud; } ParCtx;
 static void *par_worker(void *p) {
@@ -48,6 +49,7 @@ static void par_for(int n, int nthr, void (*fn)(int, void *), void *ud) {
   for (int i = 0; i < nthr; i++) pthread_create(&th[i], 0, par_worker, &ctx);
   for (int i = 0; i < nthr; i++) pthread_join(th[i], 0);
 }
+#endif
 
 static void platform_init(void) {
   if (g_headless) return;
@@ -178,7 +180,9 @@ static void audio_start(double from_sec) {
   a_clk0 = t0;
 #endif
   a_stamp = t0;
+#ifdef HALOCLINE_DEV
   if (g_headless || getenv("HALOCLINE_NOAUDIO")) return;
+#endif
   if (snd_pcm_open(&a_pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0) return;
   if (snd_pcm_set_params(a_pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, AUDIO_SR, 1, 60000) < 0) return;
   a_have = 1;
@@ -247,9 +251,11 @@ static void platform_poll(double *seek_delta) {
   }
 }
 
+#ifdef HALOCLINE_DEV
 static void platform_quit(void) {
   g_quit = 1;
-#ifdef HALOCLINE_DEV
   if (a_have) { pthread_join(a_thr, 0); snd_pcm_drop(a_pcm); snd_pcm_close(a_pcm); a_have = 0; }
-#endif
 }
+#else
+#define platform_quit() ((void)0)
+#endif

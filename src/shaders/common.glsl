@@ -73,7 +73,6 @@ uint pcgHash(uint v) { uint s = v * 747796405u + 2891336453u, w = ((s >> ((s >> 
 float u01(uint h) { return float(h) * 2.3283064e-10; }
 vec3 hash33(uvec3 p) { uint h = pcgHash(p.x ^ pcgHash(p.y ^ pcgHash(p.z))), h2 = pcgHash(h + 1u); return vec3(u01(h), u01(h2), u01(pcgHash(h2 + 1u))); }
 
-vec3 blackbody(float K) { float t = sat((K - 800.) / 2600.); return sat3(vec3(t * 2.4, pow(max(t - .15, 0.) * 1.4, 1.5), pow(max(t - .5, 0.) * 2., 2.))) * (.3 + 14. * pow(t, 3.)); }
 vec3 thinFilm(float o) { return .5 + .5 * cos(TAU * o / vec3(.7,.5,.4) + vec3(0,.3,.7)); }
 float hgPhase(float c, float g) { return (1. - g * g) / (4. * PI * pow(max(1. + g * g - 2. * g * c, .001), 1.5)); }
 
@@ -89,9 +88,11 @@ vec3 getCamera(float t, out vec3 ro, out vec3 ta) {
   const float t0[8] = float[8](0, 30, 60, 90, 120, 142.5, 168.75, 180);
   int a = 0; while (a < 6 && t >= t0[a + 1]) a++; float u = sat((t - t0[a]) / (t0[a + 1] - t0[a])); vec3 cg = vec3(54, 15, .012);
   if (a <= 1) {
-    float z = a == 0 ? mix(-18., 22., sstep(0., 1., u)) : mix(22., 74., u), sw = 1.2 * sin(u * 5.), y = a == 0 ? mix(-8.8, -7.2, sstep(0., .35, u)) - 1.4 * sin(u * PI) : -8. - 4.8 * sstep(.75, 1., u), tz = z + 16.;
+    float u6 = t / 60., tr = exp(-pow((t - 30.) * .5, 2.)), z = mix(-18., 74., u6 - .03 * sin(u6 * TAU)), sw = 1.2 * sin(u6 * 9.), dr = 5. * sstep(.85, 1., u6);
+    float y = mix(-8.8, -7.2, sstep(0., .2, u6)) - 1.2 * sin(u6 * PI) - .8 * tr - dr, tz = z + 16., tx = actX(0, tz);
     ro = vec3(actX(0, z) + sw, y, z);
-    ta = a == 0 ? mix(vec3(actX(0, tz), -9. + 1.4 * sin(u * PI), tz), vec3(actX(0, tz) + 1.5, -7.2, tz), 1. - sstep(.06, .32, u)) : vec3(actX(0, tz) - sw * .4, y - .8 - 5.2 * sstep(.74, 1., u), tz);
+    ta = mix(vec3(tx - sw * .3, y - .8 - dr, tz), vec3(tx + 1.5, -7.2, tz), 1. - sstep(.03, .15, u6));
+    cg.x = 54. + 7. * tr;
   } else if (a <= 3) {
     float z = mix(a == 2 ? 2. : -4., a == 2 ? 52. : 56., u), sw = (a == 2 ? 3.2 : 1.4) * sin(u * 7.2), wz = a == 2 ? 1e3 : 2e3, tz = z + 16., y = a == 2 ? 1.6 * cos(u * 4.7) - 1.2 : mix(-3.6, 5.2, sstep(.28, 1., u)) + 1.1 * sin(u * 7.8);
     ro = vec3(actX(a, z) + sw, y, wz + z); ta = vec3(actX(a, tz) - sw * .3, a == 2 ? y - .5 + 1.2 * sin(u * PI) : mix(-6.5, .2, sstep(.35, 1., u)), wz + tz); if (a == 2) cg.x = 48.;
@@ -124,12 +125,14 @@ void fetchRayHit(rayQueryEXT rq, bool isD, vec3 ro, vec3 rd, out HitInfo h) {
 }
 
 bool traceRay(vec3 ro, vec3 rd, float mx, out HitInfo h) {
-  rayQueryEXT s; rayQueryInitializeEXT(s, uTLASStatic, 1u, 255, ro, .05, rd, mx); while (rayQueryProceedEXT(s)) {}
+  float am = abs(mx); rayQueryEXT s; rayQueryInitializeEXT(s, uTLASStatic, 1u, 255, ro, .05, rd, am); while (rayQueryProceedEXT(s)) {}
   bool hs = rayQueryGetIntersectionTypeEXT(s, true) != gl_RayQueryCommittedIntersectionNoneEXT;
-  rayQueryEXT d; rayQueryInitializeEXT(d, uTLASDyn, 1u, 255, ro, .05, rd, hs ? rayQueryGetIntersectionTEXT(s, true) : mx); while (rayQueryProceedEXT(d)) {}
-  if (rayQueryGetIntersectionTypeEXT(d, true) != gl_RayQueryCommittedIntersectionNoneEXT) { fetchRayHit(d, true, ro, rd, h); return true; }
+  if (mx > 0.) {
+    rayQueryEXT d; rayQueryInitializeEXT(d, uTLASDyn, 1u, 255, ro, .05, rd, hs ? rayQueryGetIntersectionTEXT(s, true) : am); while (rayQueryProceedEXT(d)) {}
+    if (rayQueryGetIntersectionTypeEXT(d, true) != gl_RayQueryCommittedIntersectionNoneEXT) { fetchRayHit(d, true, ro, rd, h); return true; }
+  }
   if (hs) { fetchRayHit(s, false, ro, rd, h); return true; }
-  h.t = mx; return false;
+  h.t = am; return false;
 }
 float traceShadow(vec3 ro, vec3 rd, float mx) {
   rayQueryEXT q; rayQueryInitializeEXT(q, uTLASStatic, 5u, 255, ro, .08, rd, mx); while (rayQueryProceedEXT(q)) {}

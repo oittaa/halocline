@@ -135,7 +135,7 @@ MG_NOINL void l3_sdf_extract(const int8_t *cfg) {
           o[0] = o[3] = (uint32_t)q[0]; o[1] = (uint32_t)q[1]; o[2] = o[4] = (uint32_t)q[2]; o[5] = (uint32_t)q[3];
         }
       }
-  free(cid);
+  SHIP_FREE(cid);
 
   if (sm > 0 && nv && ni) {
     float *acc = (float *)malloc((size_t)nv * 16u);
@@ -166,5 +166,5 @@ MG_NOINL void l3_sdf_extract(const int8_t *cfg) {
     float ao = 0.25f + 0.75f * mg_clamp(sdf[g[0] + sY * g[1] + sZ * g[2]] / vstep, 0, 1);
     col_unified(V[i].py, V[i].ny, ao, id, &V[i].r, &V[i].g, &V[i].b, &V[i].uvx, &V[i].uvy);
   }
-  free(sdf); SHIP_FREE(vp); SHIP_FREE(ti);
+  SHIP_FREE(sdf); SHIP_FREE(vp); SHIP_FREE(ti);
 }

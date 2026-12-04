@@ -25,13 +25,13 @@ void narPose(uint k, out vec3 pos, out vec3 fwd, out vec3 uV, out float yR, out 
   yR = dot(v1 - v0, r0) * 7.14; bk = clamp(yR * 1.55, -.4, .4); uV = vec3(0,1,0) + r0 * bk;
 }
 vec2 narSp(float z, uint k, float yR) {
-  float fk = float(k), ph = (4.15 + fk * .4) * gT + .35 + fk * 2.1, ef = .8 + .3 * sin(gT * (.7 + .14 * fk) + fk * 2.), sB = sat((.45 - min(z, .45)) / 3.45), sT = sat((.75 - min(z, .75)) / 3.75);
-  return vec2(clamp(yR * 1.55, -.52, .52) * .94 * sT * sT, ef * .64 * sB * sB * (.42 + .58 * sB) * sin(ph - .88 * (.45 - min(z, .45))) - .036 * ef * sin(ph) * (z + .25));
+  float fk = float(k), ph = (4.15 + fk * .4) * gT + .35 + fk * 2.1, ef = .8 + .3 * sin(gT * (.7 + .14 * fk) + fk * 2.), z4 = .45 - min(z, .45), sB = sat(z4 / 3.45), sT = sat((.75 - min(z, .75)) / 3.75);
+  return vec2(clamp(yR * 1.55, -.5, .5) * .95 * sT * sT, ef * .64 * sB * sB * (.42 + .58 * sB) * sin(ph - .88 * z4) - .036 * ef * sin(ph) * (z + .25));
 }
 vec3 skinV(bool isB, vec3 p, vec2 uv, uint k, float yR, float bk) {
   float fk = float(k);
   if (!isB) {
-    if (uv.y > -2.5 && uv.y < -1.5) p.z = 2. + (p.z - 2.) * (1.06 - fk * .13); else p.xy *= 1.04 - fk * .05;
+    if (abs(uv.y + 2.) < .5) p.z = 2. + (p.z - 2.) * (1.06 - fk * .13); else p.xy *= 1.04 - fk * .05;
     vec2 c0 = narSp(p.z, k, yR), dc = (narSp(p.z + .05, k, yR) - c0) * 20.;
     vec3 Ts = normalize(vec3(dc, 1)), Rs = normalize(cross(vec3(sin(bk * .16), cos(bk * .16), 0), Ts)); return vec3(c0, p.z) + Rs * p.x + cross(Ts, Rs) * p.y;
   }

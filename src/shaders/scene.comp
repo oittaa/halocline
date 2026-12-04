@@ -14,13 +14,13 @@ bool hitSph(vec3 ro, vec3 rd, vec3 c, float r, float mx, out float t0, out float
 
 /* Per-Act Water Optics (Act 3 = deep 2,500m brooding Prussian indigo-teal abyss!) */
 void setOpt(vec3 p) {
-  const vec3 sg[7] = vec3[7](vec3(.055,.02,.012), vec3(.085,.028,.016), vec3(.09,.05,.025), vec3(.032,.028,.022), vec3(.038,.016,.014), vec3(.075,.024,.011), vec3(.06,.02,.01));
-  const vec3 am[7] = vec3[7](vec3(.004,.055,.13), vec3(.004,.05,.1), vec3(.002,.007,.02), vec3(.002,.012,.028), vec3(.012,.075,.095), vec3(.003,.035,.14), vec3(.01,.07,.2));
-  const vec3 sd[7] = vec3[7](vec3(.3,.9,.3), vec3(.4,.8,.4), vec3(.1,1,.2), vec3(-.2,.9,.3), vec3(-.14,1,.14), vec3(.2,.8,.5), vec3(-.45,.05,.9));
-  const vec3 sc[7] = vec3[7](vec3(3.5,3,2.5), vec3(3.2,2.8,2), vec3(.02,.08,.2), vec3(.04,.18,.35), vec3(1.1,1.9,2.1), vec3(3.2,3.2,3.4), vec3(2.5,1,.5));
-  gSg = sg[gA]; gAm = am[gA]; gSD = normalize(sd[gA]); gSC = sc[gA];
-  if (gA == 1) { float d = sstep(46., 74., p.z); gSg = mix(gSg, vec3(.11,.04,.02), d); gAm = mix(gAm, vec3(.002,.02,.075), d); gSC = mix(gSC, vec3(.8,1.3,2), d); }
-  else if (gA == 4 && p.y < 0.) { gSg = vec3(.08,.035,.07); gAm = vec3(.004,.02,.02); gSC = vec3(.3,.8,.7); }
+  const vec3 sg[7] = vec3[7](vec3(.055,.02,.01), vec3(.11,.04,.02), vec3(.09,.05,.025), vec3(.03,.03,.02), vec3(.04,.015,.015), vec3(.075,.025,.01), vec3(.06,.02,.01));
+  const vec3 am[7] = vec3[7](vec3(.004,.055,.13), vec3(.002,.02,.075), vec3(.002,.007,.02), vec3(.002,.01,.03), vec3(.01,.075,.1), vec3(.003,.035,.14), vec3(.01,.07,.2));
+  const vec3 sd[7] = vec3[7](vec3(.35,.85,.35), vec3(0), vec3(.1,1,.2), vec3(-.2,.9,.3), vec3(-.15,1,.15), vec3(.2,.8,.5), vec3(-.45,.05,.9));
+  const vec3 sc[7] = vec3[7](vec3(3.5,3,2.5), vec3(.8,1.3,2), vec3(.02,.08,.2), vec3(.04,.2,.35), vec3(1.1,1.9,2.1), vec3(3.2,3.2,3.4), vec3(2.5,1,.5));
+  int a = gA < 2 ? 0 : gA; gSg = sg[a]; gAm = am[a]; gSD = normalize(sd[a]); gSC = sc[a];
+  if (a < 1) { float d = sstep(18., 74., p.z); gSg = mix(sg[0], sg[1], d); gAm = mix(am[0], am[1], d); gSC = mix(sc[0], sc[1], d); }
+  else if (a == 4 && p.y < 0.) { gSg = vec3(.08,.035,.07); gAm = vec3(.004,.02,.02); gSC = vec3(.3,.8,.7); }
 }
 vec3 caust(vec3 p) {
   if (gA == 2 || gA == 3) return vec3(0);
@@ -37,7 +37,7 @@ float lvM(vec2 wp) { vec4 w1 = n3(vec3(wp, .2)); return pow(n3(vec3(wp * 2. + w1
 
 /* ---- Act 6 Greenland Fjord Peaks + Tromso Aurora Borealis Sky ---- */
 float fjordH(vec2 q) {
-  float r = length(q), e = sstep(38., 148., abs(q.x - 16. * sin(q.y * .008))) * sstep(250., 325., r) * sstep(580., 515., r);
+  float r = length(q), e = max(sstep(40., 150., abs(q.x - 16. * sin(q.y * .008))) * sstep(250., 320., r) * sstep(560., 500., r), sstep(400., 500., r) * sstep(650., 580., r) * .7);
   if (e < .01) return -4.; vec2 rq = 1. - abs(vec2(n3(vec3(q * .005, .2)).r, n3(vec3(q * .015, .4)).r) * 2. - 1.);
   return e * (4. + dot(rq * rq, vec2(54, 24))) - 2.;
 }
@@ -61,7 +61,7 @@ vec3 evalSky(vec3 rd, bool rfl) {
     float am = sstep(.03, .1, sy) * sstep(.95, .72, sy) * iS; col = col * exp(-aD * am * .8) + aA * (3.2 + .4 * syncVal(5u, gT) + .3 * syncVal(7u, gT)) * am;
   }
   if (rd.y > -.02 && rd.y < .4 && rd.z > -.1) {
-    int MS = rfl ? 10 : 20; float dt = 320. / float(MS), mT = -1., bY = rfl ? .5 : 4.5;
+    int MS = rfl ? 12 : 24; float dt = 400. / float(MS), mT = -1., bY = rfl ? .5 : 4.5;
     for (int i = 0; i < MS; i++) { float mt = 248. + (float(i) + jit) * dt; if (bY + rd.y * mt < fjordH(rd.xz * mt)) { mT = mt - dt * .5; break; } }
     if (mT > 0.) {
       vec2 mq = rd.xz * mT, e = vec2(2.5, 0); float mh = fjordH(mq); vec3 mn = normalize(vec3(mh - fjordH(mq + e), 2.5, mh - fjordH(mq + e.yx)));
@@ -79,7 +79,7 @@ vec3 evalDyn(vec3 p, vec3 n, vec3 V, float r) {
     bool ab = gA == 4 && p.y >= -.3, m2 = gA == 2 || ab;
     for (int k = 0; k < (gA == 2 ? 6 : ab ? 2 : 4); k++) {
       float fk = float(k); vec3 L = (gA == 2 ? (k < 5 ? act2J(k) : act2S(clamp(p.z - 1e3, 38., 72.))) : ab ? act4J(k) : vec3(-2. - fk * 3., -4., 3000. + mod(fk * 3.5, 8.))) - p;
-      float d2 = dot(L, L) + 1.8; acc += ptL(n, V, r, L * inversesqrt(d2), (k & 1) == 0 ? vec3(.15,1.2,1.5) : m2 ? vec3(1.3,.3,1.1) : vec3(1.3,1,.4), (m2 ? 28. : 18.) / (d2 * (1. + .04 * sqrt(d2))));
+      float d2 = dot(L, L) + 1.8; acc += ptL(n, V, r, L * inversesqrt(d2), (k & 1) == 0 ? vec3(.1,1.2,1.5) : m2 ? vec3(1.2,.3,1.1) : vec3(1.3,1,.4), (m2 ? 28. : 18.) / (d2 * (1. + .04 * sqrt(d2))));
     }
     if (ab) {
       vec2 rv = p.xz - vec2(0,3e3); vec3 Ls = vec3(normalize(rv + 1e-4) * 22., .3).xzy + vec3(0,0,3e3) - p; float ds = dot(Ls, Ls) + 3.;
@@ -89,7 +89,7 @@ vec3 evalDyn(vec3 p, vec3 n, vec3 V, float r) {
     vec3 rv = lRv(p.z - 2e3), Lf = vec3(clamp(p.x, rv.x - rv.y * .8, rv.x + rv.y * .8), rv.z + .8, p.z) - p; float d2 = dot(Lf, Lf) + 2.4, d = sqrt(d2);
     acc += ptL(n, V, r, Lf / d, vec3(3.6,.65,.08) * pl, (52. / (d2 + 3.5)) * (d2 < 240. && dot(n, Lf) > 0. ? mix(.2, 1., traceShadow(p + n * .08, Lf / d, max(d - .6, .1))) : 1.));
     for (uint k = 0u; k < 14u; k++) { vec4 vm = getVentMouth(k); vec3 Lv = vm.xyz + vec3(0,.5,0) - p; float dv2 = dot(Lv, Lv); if (dv2 < 300.) acc += ptL(n, V, r, Lv * inversesqrt(dv2 + 1.2), vec3(4.,.75,.1) * pl, (12. * vm.w) / (dv2 + 2.2) * sstep(300., 80., dv2)); }
-    acc += vec3(.018,.16,.28) * (max(n.y, 0.) + pow(1. - sat(dot(n, V)), 2.5) * .8);
+    acc += vec3(.02,.15,.3) * (max(n.y, 0.) + pow(1. - sat(dot(n, V)), 2.5) * .8);
   }
   return acc;
 }
@@ -99,47 +99,48 @@ vec3 shadeHit(HitInfo h, vec3 rd) {
   setOpt(h.pos); vec3 V = -rd, N = h.norm, alb = h.col, em = vec3(0), sssC = vec3(0), nv = n3(h.pos * .1).rgb, cs = caust(h.pos);
   vec4 tA = vec4(.5,.5,.5,1); vec2 tX = vec2(.5,0); float mAO = 1., met = 0.; int m = clamp(h.mat, 0, 23); bool isLv = m == 11 && h.col.r > .7;
   const vec4 MC[12] = vec4[12](vec4(0,.3,1,.2), vec4(2,1.35,9,.4), vec4(-.3,.4,-.2,1.2), vec4(-.1,0,-.3,0),
-    vec4(4,.1,2,1.1), vec4(5,.2,6,.1), vec4(8,.2,7,.2), vec4(-.08,0,-.3,.2),
+    vec4(4,.35,2,1.1), vec4(5,.2,6,.1), vec4(8,.2,7,.2), vec4(-.08,0,-.3,.2),
     vec4(-.5,.8,-.1,.8), vec4(-.5,.8,-.03,0), vec4(-.05,.8,-.3,.8), vec4(-.5,.9,8,.6));
   vec4 qm = MC[m >> 1]; vec2 mc = (m & 1) == 0 ? qm.xy : qm.zw;
   float rgh = mc.x < 0. ? -mc.x : .4, sss = mc.x < 0. ? mc.y : (m == 2 || m == 3 || m == 9 ? .9 : 0.), hs = u01(pcgHash(h.seed * 19u + 7u)), fr = pow(1. - sat(dot(N, V)), 3.), gl = pm(reflect(-gSD, N), V, 90.);
   if (mc.x >= 0. && !isLv) { sampleTriplanarPBR(h.pos, N, mc.x, m == 1 && h.col.b > .8 ? .85 : mc.y, max(h.t, .2), tA, tX, N); alb = tA.rgb; mAO = tA.a; rgh = tX.x; }
 
-  if (m <= 3) {
-    vec3 pal = sat3(.6 + .4 * cos(hs * TAU + vec3(0,2,4))), rn = n3(h.pos * (m < 2 ? 2.6 : 4.2)).rgb, r2 = n3(h.pos * (m < 2 ? 9. : 13.)).rgb;
+  if (m <= 3 || m == 8) {
+    vec3 pal = sat3(.6 + .4 * cos(hs * TAU + vec3(0,2,4))), rn = n3(h.pos * (m == 8 ? 1.2 : m < 2 ? 2.6 : 4.2)).rgb, r2 = n3(h.pos * (m == 8 ? 4.5 : m < 2 ? 9. : 13.)).rgb;
     float ck = sstep(.25, .75, rn.b * .65 + r2.r * .4);
-    if (m == 1 || m == 2) { N = normalize(N + (rn - .5) * .65 + (r2 - .5) * .35); rgh = mix(.8, .38, ck); }
-    if (m < 1) alb *= mix(vec3(.8,.6,.4), vec3(1.1,.9,.5), h.col.g);
-    else if (m < 2) alb = mix(alb * (.35 + 1.1 * ck) * (.5 + .7 * h.col.r) * mix(vec3(.65,.72,.78), vec3(1.15,.85,.65), rn.r), vec3(.14,.32,.14), sstep(.5, .9, h.norm.y) * (.25 + .5 * r2.g));
-    else { sssC = pal; alb = m < 3 ? mix(pal * .22, mix(pal * 1.15, vec3(1,.95,.85), sat(h.uv.y * .45 + r2.g * .4)), ck) * (.55 + .55 * tA.rgb) : (.35 + 1.1 * tA.rgb) * (.45 + .55 * mAO) * vec3(1,1,.7); em = pal * .06; }
+    if (m > 0 && m != 3) { N = normalize(N + (rn - .5) * .65 + (r2 - .5) * .35); rgh = mix(.8, m == 8 ? .2 : .4, ck); }
+    if (m == 8) alb *= (.3 + 1.1 * ck) * mix(vec3(.5,.6,.8), vec3(1), .5 + .5 * sin(h.pos.y * 4. + rn.r * 5.));
+    else if (m < 1) alb *= mix(vec3(.8,.6,.4), vec3(1.1,.9,.5), h.col.g);
+    else if (m < 2) alb = mix(alb * (.35 + 1.1 * ck) * (.5 + .7 * h.col.r) * mix(vec3(.6,.7,.8), vec3(1.1,.8,.6), rn.r), vec3(.1,.3,.1), sstep(.5, .9, h.norm.y) * (.25 + .5 * r2.g));
+    else { sssC = pal; alb = m < 3 ? mix(pal * .2, mix(pal * 1.1, vec3(1,.95,.85), sat(h.uv.y * .45 + r2.g * .4)), ck) * (.55 + .55 * tA.rgb) : (.35 + 1.1 * tA.rgb) * (.45 + .55 * mAO) * vec3(1,1,.7); em = pal * .06; }
   }
   else if (m <= 5) { vec4 ka = textureLod(uMatAlb, vec3(h.uv * (m > 4 ? vec2(2.5,1.2) : vec2(2,14)), 3.), 1.); alb = m < 5 && h.col.b > .5 ? vec3(.5,.3,.03) : ka.rgb * mix(vec3(.8,1,.4), vec3(1.2,.9,.3), h.col.r); mAO = ka.a; sssC = vec3(1,.7,.05); }
   else if (m == 6) { alb = mix(vec3(.9,1,1), hs < .6 ? vec3(.05,.3,.5) : vec3(.8,.3,.1), sstep(.1, .6, sin(h.uv.y * TAU))); met = .8; }
   else if (m == 7) {
-    float ax = abs(h.uv.x - .5) * 2., bB = step(h.col.b, .18), u = h.uv.y; vec2 d1 = n3(vec3(h.uv * 5.5, hs)).rg, d2 = n3(vec3(h.uv * 20., hs)).rg;
-    N = normalize(N + vec3(d2 - .5, 0) * .22); rgh = mix(.32, .5, d2.y); sss = .25 * sstep(.7, 1., ax) * bB; sssC = vec3(.15,.5,.65);
-    float sp = sstep(.48, .66, d1.y * .75 + d2.x * .35), ch = sstep(.32, .18, abs(ax - .36)) * sstep(.26 - ax * .22, .12 - ax * .22, abs(u - .28 + ax * .14 + (d1.x - .5) * .08)) * bB;
-    float gL = sstep(.12, .05, abs(ax - .18)) * sstep(.2, .12, abs(u - .31)) * sstep(.15, .65, sin(u * 68. - ax * 12.));
+    bool bt = h.col.r > .5; float ax = abs(h.uv.x - .5) * 2., bB = step(h.col.b, .18), u = h.uv.y; vec2 d1 = n3(vec3(h.uv * 5.5, hs)).rg, d2 = n3(vec3(h.uv * 20., hs)).rg;
+    N = normalize(N + vec3(d2 - .5, 0) * .2); rgh = mix(.3, .5, d2.y); sss = .25 * sstep(.7, 1., ax) * bB; sssC = vec3(.15,.5,.65);
+    float sm = sstep(.48, .66, d1.y * .75 + d2.x * .35) * sstep(.3, .1, abs(u - .6)) * sstep(.75, .2, ax);
+    float ch = sstep(.32, .18, abs(ax - .36)) * sstep(.26 - ax * .22, .12 - ax * .22, abs(u - .28 + ax * .14 + (d1.x - .5) * .08)) * bB;
+    float gL = sstep(.12, .05, abs(ax - .18)) * sstep(.2, .12, abs(u - .3)) * sstep(.15, .65, sin(u * 68. - ax * 12.));
     vec3 dk = vec3(.01,.02,.04);
-    alb = h.col.r > .5 ? mix(mix(vec3(.92), vec3(.6,.7,.75), ax * .65 + d1.x * .35), dk, sat(sstep(.48, .82, u + ax * .38 + (d1.x - .5) * .1) + sstep(.64, .92, ax) * .85 + gL + sp * sstep(.3, .1, abs(u - .58)) * sstep(.75, .15, ax) * .9) * .95)
-                       : mix(dk * (1. + 3.5 * d1.x * d2.y), vec3(.92) * (.85 + .2 * d1.x), sat(ch + sp * sstep(.3, .1, abs(u - .6)) * sstep(.75, .2, ax) * .6 * bB));
-    em = h.col.r > .5 ? alb * cs * sssC * .4 : vec3(0);
+    alb = bt ? mix(mix(vec3(.9), vec3(.6,.7,.75), ax * .65 + d1.x * .35), dk, sat(sstep(.5, .8, u + ax * .4 + (d1.x - .5) * .1) + sstep(.65, .9, ax) * .85 + gL + sm * .9) * .95)
+             : mix(dk * (1. + 3.5 * d1.x * d2.y), vec3(.9) * (.85 + .2 * d1.x), sat(ch + sm * .6 * bB + (1. - bB) * sstep(.45, 0., u) * sstep(.2, -.6, h.norm.y) * .45));
+    em = bt ? alb * cs * sssC * .4 : vec3(0);
   }
-  else if (m == 9) { vec3 fC = h.col.r > .8 ? mix(sat3(.55 + .55 * cos((hs + h.col.g * .45) * TAU + vec3(0,2.1,4.2))), vec3(.15,1.05,1.35), step(.65, hs) * h.col.b) : mix(vec3(.08,.7,1.2), vec3(.55,.25,1.3), hs); vec2 bn = n3(h.pos * 1.9 + float(h.seed) * 1.7 + vec3(0, -gT * .12, 0)).rg; alb = fC * (.18 + .35 * tA.rgb); sssC = fC; em = fC * (.18 + .55 * fr + .65 * pow(sat(bn.r * .7 + bn.g * .5), 2.5) * (.55 + .45 * sin(gT * (1.4 + hs * 1.2) + hs * TAU + h.uv.y * 5.))) * (.7 + .3 * syncVal(4u, gT)); }
+  else if (m == 9) { vec3 fC = h.col.r > .8 ? mix(sat3(.6 + .4 * cos((hs + h.col.g * .45) * TAU + vec3(0,2,4))), vec3(.1,1,1.3), step(.65, hs) * h.col.b) : mix(vec3(.1,.7,1.2), vec3(.5,.25,1.3), hs); vec2 bn = n3(h.pos * 1.9 + float(h.seed) * 1.7 + vec3(0, -gT * .12, 0)).rg; alb = fC * (.2 + .35 * tA.rgb); sssC = fC; em = fC * (.2 + .55 * fr + .65 * pow(sat(bn.r * .7 + bn.g * .5), 2.5) * (.55 + .45 * sin(gT * (1.4 + hs * 1.2) + hs * TAU + h.uv.y * 5.))) * (.7 + .3 * syncVal(4u, gT)); }
   else if (m == 21) { float sp = sstep(.65, .98, h.uv.y), bd = sstep(.93, .99, h.uv.x) * sp + pow(.5 + .5 * sin(h.uv.x * 26. - gT * 2.4 + float(h.seed)), 24.) * sp * sstep(.2, .35, h.uv.x); alb = h.uv.y < -1.5 ? vec3(.03,.15,.4) : mix(vec3(.22,.03,.08), vec3(.36,.05,.14), fr * .6); sssC = vec3(.9,.15,.28); em = h.uv.y < -1.5 ? vec3(.1,.5,1) * (.2 + .7 * fr) : vec3(.15,.95,1.6) * bd * (.8 + .3 * syncVal(4u, gT)) + vec3(.5,.08,.25) * fr * .5; }
   else if (isLv) {
-    float bE = abs(h.uv.x * 2. - 1.), tb = step(h.col.g, .5), cf = tb * sstep(.06, .82, h.col.b);
+    float bE = abs(h.uv.x * 2. - 1.), tb = step(h.col.g, .5), cf = tb * sstep(.06, .8, h.col.b);
     vec3 rv = lRv(h.pos.z - 2e3); float rx = (h.pos.x - rv.x) / max(rv.y, 1.);
-    vec2 wpM = vec2(rx * .32, (h.pos.z - 1980.) * .07 - .12 * max(1. - rx * rx, 0.) - gT * .12);
-    float mV = tb < .5 ? lvM(wpM) : lvM(vec2(h.uv.x * .25, h.uv.y * .1 - .14 * (1. - bE * bE) - gT * .2));
-    if (cf > .01) mV = mix(mV, lvM(wpM), cf);
-    float bM = sstep(.68, .95, bE - h.col.b * .25) * (1. - cf), mol = sat((1. - bM) * (mV + .18 * h.col.b));
+    float mM = lvM(vec2(rx * .3, (h.pos.z - 1980.) * .07 - .12 * max(1. - rx * rx, 0.) - gT * .12));
+    float mV = tb < .5 ? mM : mix(lvM(vec2(h.uv.x * .25, h.uv.y * .1 - .14 * (1. - bE * bE) - gT * .2)), mM, cf);
+    float bM = sstep(.7, .95, bE - h.col.b * .25) * (1. - cf), mol = sat((1. - bM) * (mV + .2 * h.col.b));
     alb = vec3(.02); rgh = mix(.12, .35, bM); em = mix(vec3(1.5,.07,.004), vec3(6.8,1.5,.1), mol * mol) * sstep(.42, .84, mol) * (1. + .2 * syncVal(3u, gT));
   }
   else if (m == 10 || m == 11) { vec3 rv = lRv(h.pos.z - 2e3); float th = m < 11 ? float(h.seed >= 300u && h.seed < 340u) * sstep(.9, 1., h.uv.y) : sat(tX.y * sstep(2., 0., abs(h.pos.x - rv.x) - rv.y) * sstep(130., 122., h.pos.z - 2e3)); met = m < 11 ? tX.y * .9 : 0.; em = mix(vec3(1.8,.12,.006), vec3(8.,2.,.12), th) * sstep(.15, .6, th); }
   else if (m == 12 || m == 23) { float wl = exp(-abs(h.pos.y) * 2.); alb = m > 12 ? (h.col.r > .5 ? vec3(.15,.35,.2) : vec3(.14,.11,.08)) : mix(tA.rgb * vec3(.75,.9,1), vec3(.1,.2,.2), step(h.pos.y, -.05)); rgh = mix(rgh, .1, wl); sssC = vec3(.2,.8,.6); if (m < 13) em = h.pos.y < -.05 ? alb * cs * .7 : vec3(.1,.6,.7) * wl * .45 + alb * cs * .28; }
-  else if (m == 13) { float sn = gA == 6 ? sstep(.68, .9, h.norm.y + (n3(h.pos * .03).r - .5) * .14) * sstep(.8, 2.4, h.pos.y) : 0., glt = sat(tX.y * .65 + n3((h.pos + rd * 1.2) * .2).a * .4 + nv.g * .2); mAO *= .5 + .5 * sat(h.col.b); alb = mix(mix(vec3(.02,.1,.28), vec3(.14,.48,.76), pow(glt, 1.25)) * (.55 + .55 * mAO), vec3(.88,.93,.98), sn); rgh = mix(rgh * .6, .55, sn); sss = .35 * (1. - .8 * sn); sssC = mix(vec3(.08,.55,.85), vec3(.01,.14,.48), sat(-h.pos.y * .08)) * (.4 + .6 * mAO); em = vec3(2,1.2,.6) * pow(sstep(.85, 1., n3(h.pos * 5. + V * .4).r), 2.5) * sn * md(N, gSD); }
-  else if (m == 14 || m == 19) { alb = vec3(.01,.04,.08); em = m > 14 ? (gA == 3 ? mix(vec3(.08,.45,.65), vec3(1.8,.55,.1), sat(.4 - N.y * .8)) : vec3(.5,.9,1)) * fr * .7 + gSC * gl * .5 : (h.seed & 2048u) != 0u ? blackbody(1900. + 700. * hs) * 1.4 : (h.seed & 1024u) != 0u ? mix(vec3(.1,.8,1.3), vec3(.8,.3,1.1), hs) * .8 : vec3(.6,1,1) * (.3 + gl * 3.); }
+  else if (m == 13) { float sn = gA == 6 ? sstep(.7, .9, h.norm.y + (n3(h.pos * .03).r - .5) * .15) * sstep(.8, 2.4, h.pos.y) : 0., glt = sat(tX.y * .65 + n3((h.pos + rd * 1.2) * .2).a * .4 + nv.g * .2); mAO *= .5 + .5 * sat(h.col.b); alb = mix(mix(vec3(.02,.1,.3), vec3(.15,.5,.75), pow(glt, 1.2)) * (.55 + .55 * mAO), vec3(.9,.95,1), sn); rgh = mix(rgh * .6, .55, sn); sss = .35 * (1. - .8 * sn); sssC = mix(vec3(.1,.55,.85), vec3(.01,.15,.5), sat(-h.pos.y * .08)) * (.4 + .6 * mAO); em = vec3(2,1.2,.6) * pow(sstep(.85, 1., n3(h.pos * 5. + V * .4).r), 2.5) * sn * md(N, gSD); }
+  else if (m == 14 || m == 19) { alb = vec3(.01,.04,.08); em = m > 14 ? (gA == 3 ? mix(vec3(.08,.45,.65), vec3(1.8,.55,.1), sat(.4 - N.y * .8)) : vec3(.5,.9,1)) * fr * .7 + gSC * gl * .5 : (h.seed & 2048u) != 0u ? mix(vec3(2,.45,0), vec3(7,4.5,1), hs * hs) : (h.seed & 1024u) != 0u ? mix(vec3(.1,.8,1.3), vec3(.8,.3,1.1), hs) * .8 : vec3(.6,1,1) * (.3 + gl * 3.); }
   else if (m == 15) { if (h.uv.y < -1.5) alb = h.uv.y < -2.5 ? vec3(.01) : mix(vec3(.9,.9,.8), vec3(.2,.1,.1), pow(sat(.5 - .5 * sin(atan(h.col.y, h.col.x) * 4. + h.uv.x * 48.)), 2.) * .8); else { float vy = sat(h.uv.y); alb = mix(vec3(.8,.8,.8), vec3(.04,.07,.1), sat(sstep(.6 - .3 * vy, .8 - .3 * vy, n3(h.col * 1.5 + float(h.seed)).g) + sstep(.7, 1., vy) * .7)); sssC = vec3(.08,.4,.5); em = vec3(.04,.1,.3) * fr + alb * cs * max(N.y, 0.) * .25; } }
   else if (m == 22) { float sU = sat(h.uv.x), isW = sstep(.06, .18, sU), cap = sstep(.18, .25, h.col.z) * sstep(.42, .39, h.col.z) * sstep(.065, .085, h.col.y), dP = sstep(.7, .9, sU); alb = h.uv.y < -1.5 ? vec3(.01) : h.col.z > .415 && abs(h.col.x) < .05 ? vec3(.8,.1,.05) : mix(mix(vec3(.9), vec3(.02), cap), mix(mix(vec3(.9), vec3(.6,.7,.8), sstep(-.1, .2, N.y)), vec3(.06), dP), isW); sss *= isW * (1. - .6 * dP); sssC = vec3(1.2,.7,.4); em = vec3(1,.4,.2) * (fr * .6 + pow(sat(dot(V, -gSD + N * .3)), 2.5) * isW * .8) * (1. - .6 * cap) + vec3(.04,.3,.2) * max(N.y, 0.) * .5; }
   else if (m == 20) {
@@ -155,11 +156,11 @@ vec3 shadeHit(HitInfo h, vec3 rd) {
   if (!h.dyn) { ao = 0.; int n = !gS && gA != 3 && gA != 4 ? 2 : 1; for (int k = 0; k < n; k++) ao += traceShadow(oN, cosH(N), 5.5); ao = (.2 + .8 * ao / float(n)) * mix(.4, 1., mAO); }
   if (gA == 5 && m == 13) sh = mix(.22, 1., sh);
   float ndl = md(N, gSD), sP = mix(180., 8., rgh * rgh);
-  vec3 sunAt = gA == 6 ? gSC * .9 : gSC * exp(-gSg * (max(-h.pos.y, 0.) / max(gSD.y, .2))), F = mix(mix(vec3(.04), alb, met), vec3(1), fr);
-  vec3 col = (alb * (1. - met) * (ndl / PI) + F * (sP * .1) * pm(N, normalize(gSD + V), sP) * ndl) * sunAt * sh * (1. + cs * (gA == 5 ? 2.4 : 3.4)) + (gA <= 1 ? alb * (1. - met) * (cs * vec3(.2,.6,.72) * (.35 + .65 * max(-N.y, 0.)) + vec3(.03,.14,.22) * max(-N.y, 0.)) * sunAt * .48 : vec3(0)) + evalDyn(h.pos, N, V, rgh) * alb;
+  vec3 sunAt = gA == 6 ? gSC * .9 : gSC * exp(-gSg * (max(-h.pos.y, 0.) / max(gSD.y, .2))), F = mix(mix(vec3(.04), alb, met), vec3(1), fr), dA = alb * (1. - met);
+  vec3 col = (dA * (ndl / PI) + F * (sP * .1) * pm(N, normalize(gSD + V), sP) * ndl) * sunAt * sh * (1. + cs * (gA == 5 ? 2.4 : 3.4)) + (gA <= 1 ? dA * (cs * vec3(.2,.6,.7) * (.35 + .65 * max(-N.y, 0.)) + vec3(.03,.14,.22) * max(-N.y, 0.)) * sunAt * .5 : vec3(0)) + evalDyn(h.pos, N, V, rgh) * alb;
   if (sss > 0.) col += sssC * sss * (pow(sat(dot(V, -gSD + N * .5)), 3.) + max((dot(N, gSD) + .5) * .2, 0.)) * sunAt * mix(.2, 1., sh);
   vec3 amb = (gAm * (.8 + .5 * N.y) + (gA == 6 ? vec3(.02,.2,.1) * max(N.y, 0.) : vec3(0))) * ao;
-  return col + alb * (1. - met) * amb + F * amb * (1. - rgh) * (gA == 6 ? 1.4 : .7) + em;
+  return col + dA * amb + F * amb * (1. - rgh) * (gA == 6 ? 1.4 : .7) + em;
 }
 
 /* ---- Volumetric Creatures: Medusas, Comb-Jellies, Sea Angels, Siphonophore & Brine Falls ---- */
@@ -217,21 +218,21 @@ vec4 marchAt(vec3 ro, vec3 rd, float maxT) {
       float dn = 0., aoS = 0., hot = 0., top = 0.;
       for (uint vk = 0u; vk < 14u; vk++) {
         vec4 vm = getVentMouth(vk); vec3 d = p - vm.xyz;
-        if (vm.w > .01 && d.y > -.3 && d.y < 22.) {
-          float dy = max(d.y, 0.), a = dy * .12 + gT * .4 + float(vk), hW = vm.w * .95 + dy * .26 + 1.1 * sstep(.4, 5., dy);
+        if (vm.w > .01 && d.y > -.3 && d.y < 24.) {
+          float dy = max(d.y, 0.), a = dy * .12 + gT * .4 + float(vk), hW = vm.w * 1.2 + dy * .35 + 1.6 * sstep(.3, 4.5, dy);
           vec2 uX = (d.xz - vec2(sin(a), cos(a)) * dy * .07) / hW;
           if (dot(uX, uX) < 1.) {
             vec4 fl = textureLod(uPlume3D, vec3(uX * .65 + .5, dy * .09 - gT * .14 + float(vk) * .37).xzy, 0.);
-            float bR = fl.r + .35 * exp(-dy * .9), rr = length(uX) + (.55 - bR) * .65 - (fl.a - .5) * .25;
-            float pd = sstep(.95, .28, rr) * sstep(.14, .75, bR) * sstep(-.3, .2, d.y) * sstep(22., 13., d.y) * 2.1;
-            if (pd > .04) { dn += pd; aoS += pd * fl.b; hot += pd * (exp(-dy * 1.1) * 1.5 + exp(-dy * .38) * .45) * (.35 + .65 * fl.g); top += pd * sstep(1.5, 7., dy) * (.5 + .6 * fl.a); }
+            float bR = fl.r + .4 * exp(-dy * .6), rr = length(uX) + (.5 - bR) * .7 - (fl.a - .5) * .3;
+            float pd = sstep(.95, .2, rr) * sstep(.1, .55, bR) * sstep(-.3, .2, d.y) * sstep(24., 15., d.y) * 5.;
+            if (pd > .04) { dn += pd; aoS += pd * fl.b; hot += pd * (exp(-dy * 1.4) * 2. + exp(-dy * .6) * .25) * (.35 + .65 * fl.g); top += pd * sstep(1.5, 7., dy) * (.5 + .6 * fl.a); }
           }
         }
       }
       if (dn > .02) {
-        float iD = 1. / dn, aoM = aoS * iD, dF = sstep(72., 20., s), a2 = 1. - exp(-dn * dt * 1.15);
-        vec3 lit = mix(vec3(.004,.007,.014), vec3(.018,.042,.068), aoM) * (.5 + .5 * dF) + vec3(3.2,.52,.05) * (hot * iD * (1. + .2 * bs) * dF + rG * .12) * (1. - .65 * aoM) + vec3(.018,.095,.165) * aoM * aoM * top * iD * (.4 + .6 * dF);
-        sc += tr * mix(gAm * 1.05, lit, ext) * a2; tr *= 1. - a2; if (tr < .03) break;
+        float iD = 1. / dn, aoM = aoS * iD, dF = sstep(72., 20., s), a2 = 1. - exp(-dn * dt * 2.5);
+        vec3 lit = mix(vec3(.001), vec3(.005,.01,.02), aoM) * (.5 + .5 * dF) + vec3(3.5,.5,.05) * (hot * iD * (1. + .2 * bs) * dF + rG * .08) * (1. - .8 * aoM) + vec3(.005,.03,.06) * aoM * aoM * top * iD * (.4 + .6 * dF);
+        sc += tr * mix(gAm * .45, lit, ext) * a2; tr *= 1. - a2; if (tr < .03) break;
       }
     } else if (gA <= 1 || gA == 5) {
       if (p.y < 0. && traceShadow(p, gSD, 60.) > .5)
@@ -246,9 +247,9 @@ vec4 marchAt(vec3 ro, vec3 rd, float maxT) {
       else if (p.y < 0.) sc += (vec3(.02,.2,.1) + caust(p) * .8) * exp(p.y * .2) * ph * ext * dt * .02;
     } else if (gA == 6 && p.y > .05 && p.y < 38. && s > 18.) {
       vec4 pl = textureLod(uPlume3D, vec3(p.x * .025 - gT * .06, p.y * .06, p.z * .025), 0.);
-      float dn = p.y < 10. ? (sstep(.38, .82, pl.b) * exp(-p.y * .48) * .018 + sstep(.42, .85, pl.r) * exp(-p.y * .18) * sstep(16., 58., abs(p.x)) * sstep(4065., 4135., p.z) * .016) : 0.;
+      float dn = p.y < 10. ? (sstep(.4, .8, pl.b) * exp(-p.y * .5) * .02 + sstep(.4, .85, pl.r) * exp(-p.y * .2) * sstep(16., 58., abs(p.x)) * sstep(4065., 4135., p.z) * .015) : 0.;
       if (p.y > 6.) for (int k = 0; k < 2; k++) { vec3 q = (p - vec3(k < 1 ? -65. : 80., 24., 4155.)) / vec3(48, 13, 30); if (dot(q, q) < 1.2) dn += exp(-dot(q, q) * 2.) * sstep(6., 13., p.y) * sstep(.3, .8, pl.r) * .025; }
-      if (dn > .0002) { float a2 = 1. - exp(-dn * dt); sc += tr * (vec3(1.5,.6,.3) * ph + vec3(.08,.55,.5)) * a2; tr *= 1. - a2; }
+      if (dn > 1e-4) { float a2 = 1. - exp(-dn * dt); sc += tr * (vec3(1.5,.6,.3) * ph + vec3(.1,.55,.5)) * a2; tr *= 1. - a2; }
     }
   }
   return vec4(sc, tr);
@@ -264,10 +265,10 @@ vec3 waterLife(vec3 ro, vec3 rd, float mx) {
     bool bub = (gA <= 1 || gA == 3 || gA == 4) && h.y > (gA == 3 ? .55 : .8); float ri = fract(h.z + gT * .4);
     vec3 sp = (c + .2 + .6 * h) * 1.6 - drf + (bub ? vec3(.08 * sin(gT * 4. + ri * TAU), (ri - .5) * 1.6, 0) : vec3(0));
     if (gA != 3 && (gA == 4 ? (ro.y < -.1 ? sp.y > -.05 : sp.y < .1) : sp.y > -.1)) continue;
-    float d = length(ro + rd * dot(sp - ro, rd) - sp), rad = (bub ? .0045 : .0038) * min(pr, 9.) * (.6 + .6 * h.x);
+    float d = length(ro + rd * dot(sp - ro, rd) - sp), rad = .004 * min(pr, 9.) * (.6 + .6 * h.x);
     if (d < rad * 1.5) {
-      vec3 mc = gA == 3 ? mix(vec3(.12,.55,.85), vec3(2.8,.65,.12), sat(exp(-abs(sp.x - lRv(sp.z - 2e3).x) * .2 - max(sp.y + 14., 0.) * .1) + step(.8, h.z))) : bub ? vec3(.6,.95,1) : gA == 2 ? mix(vec3(.1,.9,1.4), vec3(1,.2,1.2), h.z) : vec3(.5,.85,1) * gSC * .2;
-      float spk = bub ? exp(-d * d / (rad * rad * .22)) * .45 + exp(-pow((d - rad * .8) / (rad * .16), 2.)) * .22 : sstep(rad, rad * .2, d) * .45;
+      vec3 mc = gA == 3 ? mix(vec3(.1,.55,.85), vec3(2.8,.65,.1), sat(exp(-abs(sp.x - lRv(sp.z - 2e3).x) * .2 - max(sp.y + 14., 0.) * .1) + step(.8, h.z))) : bub ? vec3(.6,.95,1) : gA == 2 ? mix(vec3(.1,.9,1.4), vec3(1,.2,1.2), h.z) : vec3(.5,.85,1) * gSC * .2;
+      float spk = bub ? exp(-d * d / (rad * rad * .2)) * .45 + exp(-pow((d - rad * .8) / (rad * .15), 2.)) * .2 : sstep(rad, rad * .2, d) * .45;
       acc += mc * spk * exp(-gSg * pr) * sstep(1.8, 5., pr) * sstep(tE, tE - 1.5, pr);
     }
   }
@@ -277,7 +278,7 @@ vec3 waterLife(vec3 ro, vec3 rd, float mx) {
 /* ---- Unified Crystalline Dielectric Refraction & Secondary Ray Helper (ZERO Self-Hit Flashes!) ---- */
 vec3 shadeS(HitInfo h, vec3 d, vec3 am, vec3 sg) { bool p = gS; gS = true; vec3 c = fogUW(shadeHit(h, d), am, sg, h.t); gS = p; return c; }
 vec3 traceSec(vec3 o, vec3 d, float mx, vec3 am, vec3 sg, vec3 fb) {
-  HitInfo rh; if (traceRay(o, d, mx, rh)) { gHt = rh.t; return shadeS(rh, d, am, sg); } gHt = mx; return fb;
+  HitInfo rh; if (traceRay(o, d, gA == 5 ? -mx : mx, rh)) { gHt = rh.t; return shadeS(rh, d, am, sg); } gHt = mx; return fb;
 }
 vec3 shadeRefr(vec3 base, HitInfo h, vec3 rd, vec3 N, float rgh) {
   bool cr = h.mat == 20, a6 = gA == 6; vec3 am = gAm, sg = gSg, sd = gSD, sc = gSC;
@@ -293,47 +294,42 @@ vec3 shadeRefr(vec3 base, HitInfo h, vec3 rd, vec3 N, float rgh) {
     return mix(base * .2 + iG * (1. - F * .7), base * .7 + iG * .4, mlk) + (rEnv + sc * pm(rD, sd, 64.)) * F * (1. - rgh) * .85;
   }
   float occ = thH ? sstep(8., .4, th.t) : 0., tk = mix(4.5, 9.5, occ), frI = n3((h.pos + rfD * 1.4) * .35).g * .5 + textureLod(uPlume3D, (h.pos + rfD * 2.8) * .08, 0.).a * .5;
-  vec3 bh = (a6 ? mix(vec3(.015,.2,.45), vec3(.55,.28,.12), pm(rfD, sd, 5.)) + vec3(.03,.42,.38) * sat(rfD.y) : mix(vec3(.02,.18,.45), vec3(.32,.72,.95), sat(rfD.y + .2))) * mix(1.05, .3, occ) * (.65 + .7 * frI);
+  vec3 c0 = vec3(.02,.2,.45), bh = (a6 ? mix(c0, vec3(.55,.3,.1), pm(rfD, sd, 5.)) + vec3(.03,.4,.4) * sat(rfD.y) : mix(c0, vec3(.3,.7,.95), sat(rfD.y + .2))) * mix(1., .3, occ) * (.65 + .7 * frI);
   return base * .78 + bh * exp(-vec3(.55,.16,.06) * tk) * .45 + (rEnv + sc * pm(rD, sd, 36.) * .55) * F * (1. - rgh) * .65;
-}
-vec3 act3Bg(vec3 rd, vec3 am, bool sky) {
-  float ax = rd.x / max(rd.z, .25), vW = sstep(.15, -.15, rd.y); vec3 hz = n3(vec3(ax * .9 + gT * .01, rd.y * 2.2 - gT * .02, .3)).rgb, mg = vec3(1,.18,.02);
-  vec3 c = am * (.4 + 1.4 * sat(rd.y * 1.4 + .45)) * (.7 + .6 * hz.r) + mg * .22 * vW * exp(-ax * ax * 2.) * (.6 + .5 * hz.g) * (.85 + .25 * syncVal(3u, gT));
-  if (!sky) return c;
-  float plm = (exp(-ax * ax * 5.) * hz.g + exp(-pow(abs(ax) * 3.5 - 1.4, 2.)) * hz.b) * sstep(.4, .9, hz.g + hz.b * .5) * sstep(.35, -.05, rd.y);
-  return c + plm * (am * 4.5 + mg * .15 * vW);
 }
 
 void main() {
   ivec2 px = ivec2(gl_GlobalInvocationID.xy); if (px.x >= int(pc.w) || px.y >= int(pc.h)) return;
   gA = int((pc.flags >> 8u) & 255u); gT = pc.time; gS = false; gR = pcgHash(uint(px.x) + uint(px.y) * 4099u + pc.frame * 131071u + 17u);
-  vec3 ro, ta, fw, rt, up; float fv = getCamera(gT, ro, ta).x, wZ = float(clamp(gA - 1, 0, 4)) * 1e3; camBasis(ro, ta, fw, rt, up);
+  bool a4 = gA == 4, a6 = gA == 6; vec3 ro, ta, fw, rt, up; float fv = getCamera(gT, ro, ta).x, wZ = float(clamp(gA - 1, 0, 4)) * 1e3; camBasis(ro, ta, fw, rt, up);
   vec2 uv = (vec2(px) + .5 + vec2(pc.jx, pc.jy)) / vec2(pc.w, pc.h), nd = (uv * 2. - 1.) * vec2(float(pc.w) / float(pc.h), -1.) * tan(radians(fv) * .5);
-  vec3 rd = normalize(fw + rt * nd.x + up * nd.y); setOpt(ro); vec3 sg0 = gSg, am0 = gAm, sd0 = gSD, sc0 = gSC, bg = am0 * (.3 + 1.1 * sat(rd.y * .5 + .5));
+  vec3 rd = normalize(fw + rt * nd.x + up * nd.y); setOpt(ro); vec3 sg0 = gSg, am0 = gAm, sd0 = gSD, sc0 = gSC, bg = am0 * (.3 + 1.1 * sat(rd.y * .5 + .5)), a3S = vec3(0);
 
-  float hB = gA == 4 ? exp(-pow(ro.y * 3.5, 2.)) : 0.;
+  float hB = a4 ? exp(-pow(ro.y * 3.5, 2.)) : 0.;
   if (hB > .01) rd = normalize(rd + (rt + up) * sin(uv.x * 18. + gT * 5.) * .015 * hB);
   if (gA == 3) {
     vec3 hp = ro + rd * 12., rv = lRv(hp.z - 2e3); vec2 hn = n3(hp * .4 - vec3(0, gT * 2., 0)).rg - .5; rd = normalize(rd + (rt * hn.x + up * hn.y) * exp(-max(abs(hp.x - rv.x) - rv.y * .7, 0.) * .2) * sstep(rv.z + 12., rv.z, hp.y) * .016);
-    bg = act3Bg(rd, am0, false);
+    float ax = rd.x / max(rd.z, .25), vW = sstep(.15, -.15, rd.y); vec3 hz = n3(vec3(ax * .9 + gT * .01, rd.y * 2.2 - gT * .02, .3)).rgb, mg = vec3(1,.18,.02);
+    bg = am0 * (.4 + 1.4 * sat(rd.y * 1.4 + .45)) * (.7 + .6 * hz.r) + mg * .22 * vW * exp(-ax * ax * 2.) * (.6 + .5 * hz.g) * (.85 + .25 * syncVal(3u, gT));
+    a3S = (exp(-ax * ax * 5.) * hz.g + exp(-pow(abs(ax) * 3.5 - 1.4, 2.)) * hz.b) * sstep(.4, .9, hz.g + hz.b * .5) * sstep(.35, -.05, rd.y) * (am0 * 4.5 + mg * .15 * vW);
   }
 
   HitInfo hit; bool gH = traceRay(ro, rd, 260., hit); float hT = gH ? hit.t : 260., pT = 1e9; bool hP = false;
-  if ((gA <= 1 || gA >= 4) && abs(rd.y) > 1e-5) { float tp = -ro.y / rd.y; if (tp > .05 && tp < ((gA == 6 && !gH) ? 5e3 : hT) && (gA != 4 || length((ro + rd * tp).xz - vec2(0,3e3)) < 29.)) { pT = tp; hP = true; } }
+  if ((gA <= 1 || gA >= 4) && abs(rd.y) > 1e-5) { float tp = -ro.y / rd.y; if (tp > .05 && tp < ((a6 && !gH) ? 5e3 : hT) && (!a4 || length((ro + rd * tp).xz - vec2(0,3e3)) < 29.)) { pT = tp; hP = true; } }
   vec3 col = vec3(0), nP = ro, a6F = mix(vec3(.01,.02,.07), vec3(.3,.1,.08), pm(rd, sd0, 4.)); float finD = hT; bool wNrc = false; gPA = vec3(.5); gPN = vec3(0,1,0); gPR = .5;
 
   if (hP) {
-    finD = pT; vec3 pp = ro + rd * pT, w = oceanWave(pp.xz * (gA == 4 ? .2 : gA == 6 ? .5 : .8), gT * (gA == 4 ? .4 : .8), gA == 6 ? 8 : 5);
-    bool fA = ro.y >= 0.; float wS = gA == 4 ? .08 : fA ? .2 : .38; vec2 wz = w.xz * (fA ? -wS : wS) + (gA == 6 ? (n3(vec3(pp.xz * .4, gT * .06)).rg - .5) * .08 : vec2(0));
-    vec3 N = normalize(vec3(wz.x, fA ? 1. : -1., wz.y)), pP = pp + N * .05, rD = reflect(rd, N), rfD = refract(rd, N, gA == 4 ? (fA ? .9 : 1.1) : (fA ? .75 : 1.33));
-    if (gA == 6) rD = normalize(vec3(rD.x, max(rD.y, .01), rD.z));
-    float cI = sat(dot(-rd, N)), F = mix(gA == 4 && fA ? .62 : .03, 1., pow(1. - cI, gA == 4 ? 2.6 : 4.5));
-    if (gA == 4) {
+    finD = pT; vec3 pp = ro + rd * pT, w = oceanWave(pp.xz * (a4 ? .2 : a6 ? .5 : .8), gT * (a4 ? .4 : .8), a6 ? 8 : 5);
+    bool fA = ro.y >= 0.; float wS = a4 ? .08 : fA ? .2 : gA == 5 ? .55 : .38; vec2 wz = w.xz * (fA ? -wS : wS) + (a6 ? (n3(vec3(pp.xz * .4, gT * .06)).rg - .5) * .08 : vec2(0));
+    vec3 N = normalize(vec3(wz.x, fA ? 1. : -1., wz.y)), pP = pp + N * .05, rD = reflect(rd, N), rfD = refract(rd, N, a4 ? (fA ? .9 : 1.1) : (fA ? .75 : 1.33));
+    if (a6) rD = normalize(vec3(rD.x, max(rD.y, .01), rD.z));
+    float cI = sat(dot(-rd, N)), F = mix(a4 && fA ? .62 : .03, 1., pow(1. - cI, a4 ? 2.6 : 4.5));
+    if (a4) {
       vec3 rC = traceSec(pP, rD, 110., am0, sg0, vec3(.06,.2,.3)) * (fA ? .82 : 1.);
       if (fA) { vec4 rJ = marchCr(pP, rD, min(gHt, 56.)); rC = rC * rJ.a + rJ.rgb; }
       vec3 tC = length(rfD) > .05 ? traceSec(pp - N * .05, rfD, 65., am0, fA ? vec3(.2,.1,.2) : sg0, vec3(.05,.2,.3)) * (fA ? .2 : 1.) : rC;
       col = fogUW(mix(tC, rC, F) + thinFilm(.25 + 1.5 * (1. - cI) + w.y * 1.8) * (.04 + .15 * pow(1. - cI, 2.2)), am0, sg0, pT);
-    } else if (gA == 6) {
+    } else if (a6) {
       vec3 rC = traceSec(pP, rD, 260., vec3(0), vec3(0), evalSky(rD, true)), dS = vec3(.005,.025,.07); float sFm = 0.; HitInfo th;
       if (pT < 300. && length(rfD) > .1 && traceRay(pp + rfD * .06, rfD, 36., th)) {
         dS = mix(dS, mix(vec3(.06,.7,.9), vec3(.01,.2,.4), sat(-th.pos.y * .1)) + vec3(.05,.5,.4) * exp(th.pos.y * .4) + caust(th.pos) * .2, exp(-vec3(.2,.06,.025) * th.t));
@@ -351,20 +347,20 @@ void main() {
       vec3 pw = oceanWave(hit.pos.xz * .8, gT * .7, 4), aN = normalize(vec3(pw.x * .1, -1, pw.z * .1));
       if (aM < .85) col = shadeRefr(col, hit, rd, pN, pR);
       if (aM > .02) col = mix(col, traceSec(hit.pos + aN * .06, reflect(rd, aN), 56., vec3(.02,.2,.4), sg0 * .8, am0) * vec3(.7,.9,1), aM);
-    } else if (hit.mat == 20 || (hit.mat == 13 && gA == 6)) {
+    } else if (hit.mat == 20 || (hit.mat == 13 && a6)) {
       float rfW = hit.mat == 20 ? 1. : sstep(.52, .12, pR); if (rfW > .02) col = mix(col, shadeRefr(col, hit, rd, pN, pR), rfW);
     }
-    col = gA == 6 ? mix(col, a6F, (1. - exp(-hit.t * .002)) * .4) : fogUW(col, bg, sg0, hit.t);
+    col = a6 ? mix(col, a6F, (1. - exp(-hit.t * .002)) * .4) : fogUW(col, bg, sg0, hit.t);
     gPA = pA; gPN = pN; gPR = pR;
-  } else col = gA == 6 ? evalSky(rd, false) : gA == 3 ? act3Bg(rd, am0, true) : bg + sc0 * exp(-sg0 * max(-ro.y, 1.) * 1.4) * pm(rd, sd0, 10.) * sstep(-.02, .2, rd.y) * (gA == 4 && ro.y >= 0. ? .8 : gA == 2 ? .06 : .2);
+  } else col = a6 ? evalSky(rd, false) : gA == 3 ? bg + a3S : bg + sc0 * exp(-sg0 * max(-ro.y, 1.) * 1.4) * pm(rd, sd0, 10.) * sstep(-.02, .2, rd.y) * (a4 && ro.y >= 0. ? .8 : gA == 2 ? .06 : .2);
 
 #ifdef USE_NRC
   if ((pc.flags & 4u) != 0u) {
     coopvecNV<float16_t, 64> ft = nrc_encode(nP, wZ, -rd, gPN, gPR, gPA, gA); vec3 nR = nrc_eval(ft);
 #ifdef HALOCLINE_DEV
-    if (wNrc && gA != 6) col = (pc.flags & 8u) != 0u ? nR : col + gPA * nR * exp(-sg0 * hT) * (gA == 3 ? .5 : .2);
+    if (wNrc && !a6) col = (pc.flags & 8u) != 0u ? nR : col + gPA * nR * exp(-sg0 * hT) * (gA == 3 ? .5 : .2);
 #else
-    if (wNrc && gA != 6) col += gPA * nR * exp(-sg0 * hT) * (gA == 3 ? .5 : .2);
+    if (wNrc && !a6) col += gPA * nR * exp(-sg0 * hT) * (gA == 3 ? .5 : .2);
 #endif
     uvec2 tl = uvec2(px) >> 4u;
     if ((uvec2(px) & 15u) == uvec2(pc.frame & 15u, (pc.frame >> 4u) & 15u)) { uint sl = tl.y * ((pc.w + 15u) >> 4u) + tl.x; if (sl < 131072u) { if (wNrc) { coopVecStoreNV(ft, sf, sl * 128u); st[sl] = vec4(clamp(traceSec(nP + gPN * .08, cosH(gPN), 65., am0, sg0, am0), 0., 4.5), 1); } else st[sl] = vec4(0); } }
@@ -372,9 +368,9 @@ void main() {
 #endif
 
   gSg = sg0; gAm = am0; gSD = sd0; gSC = sc0; float vT = min(hT, pT);
-  if (gA == 2 || gA == 4 || gA == 5) { vec4 cr = marchCr(ro, rd, vT); col = col * cr.a + cr.rgb; }
+  if (gA == 2 || a4 || gA == 5) { vec4 cr = marchCr(ro, rd, vT); col = col * cr.a + cr.rgb; }
   vec4 vl = marchAt(ro, rd, vT); col = col * vl.a + vl.rgb;
-  if (gA != 6) col += waterLife(ro, rd, vT);
+  if (!a6) col += waterLife(ro, rd, vT);
   if (hB > .01) { float mn = exp(-pow((uv.y - .5 - ro.y * .8) * 7., 2.)); col = mix(col, vec3(.06,.3,.3) + thinFilm(.3 + mn) * mn * .2, hB * (.1 + .4 * mn)); }
   imageStore(imgScene, px, vec4(!(dot(col, col) < 1e30) ? am0 : clamp(col, 0., 20.), (gH && hit.dyn && !hP) ? -finD : finD));
   imageStore(imgAux, px, vec4(gPN * .5 + .5, gPR));

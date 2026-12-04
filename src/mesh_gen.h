@@ -203,7 +203,7 @@ MG_NOINL float trib_nearest(float x, float z, float *ohw, float *oys, int clr) {
 }
 
 MG_NOINL float eval_terrain_h(int zone, float x, float z) {
-  float rg = mg_ridge(x * 0.13f, z * 0.13f, 4), fb = mg_fbm(x * 0.055f, z * 0.055f, 4);
+  float rs = zone == 1 ? 0.22f : 0.13f, rg = mg_ridge(x * rs, z * rs, 4), fb = mg_fbm(x * 0.055f, z * 0.055f, 4);
   float d = zone == 3 ? mg_len2(x, z) : fabsf(x - zone_cx(zone == 4 ? 3 : zone, z));
   if (zone == 0) {
     float sd = mg_smooth(5, 20, d), fc = mg_smooth(12, 20, d) * (1.0f - mg_smooth(90, 110, z));
@@ -212,7 +212,7 @@ MG_NOINL float eval_terrain_h(int zone, float x, float z) {
   }
   if (zone == 1) {
     float w = mg_smooth(7.5f, 22, d) * 42.0f, cid, ed; mg_voro2(x * 0.4f, z * 0.4f, &ed, &cid);
-    return -19.0f + w * 0.7f + floorf(w * 0.3f + cid * 3.0f) * 0.5f * mg_smooth(0.02f, 0.1f, ed) + rg * 5.0f + fb * 3.0f;
+    return -19.0f + w * 0.7f + floorf(w * 0.3f + cid * 3.0f) * 0.6f * mg_smooth(0.02f, 0.1f, ed) + rg * (7.5f + w * 0.08f) + fb * 3.0f;
   }
   if (zone == 2) {
     float rw = lava_river_w(z), ry = lava_river_y(z), bd = fmaxf(d - rw + 0.6f * fb * mg_smooth(rw, rw + 2, d), 0), bf = mg_clamp(bd / 28.0f, 0, 1);
@@ -421,17 +421,18 @@ MG_NOINL void add_hex_prism(uint32_t bv, float ox, float oy, float oz, float dx,
   }
 }
 
-/* Unified Fluted Spire & Open-Top Volcanic Chimney: 0=Icicle, 1=Stalactite, 2=Brinicle, 3=GlassSponge, 4=PolarSponge, 5=Chimney */
+/* Unified Fluted Spire, Volcanic Chimney & Basalt Column: 0=Icicle, 1=Stalactite, 2=Brinicle, 3=GlassSponge, 4=PolarSponge, 5=Chimney, 6=Basalt */
 MG_NOINL void add_fluted_spire(uint32_t bv, int kind, float ox, float oz, float y0, float H, float R0, int sk, float out_mouth[4]) {
-  static const uint8_t cfg[6][8] = {
+  static const uint8_t cfg[7][8] = {
     { 44,24, MAT_GLACIAL_ICE,1,6, 35,78,100 }, { 30,18, MAT_BRINE_CARBONATE,1,7, 36,44,48 },
     { 48,24, MAT_GLACIAL_ICE,0,5, 52,82,100 }, { 34,20, MAT_GLASS_SPONGE,   0,10,28,76,98 },
-    { 24,20, MAT_POLAR_BENTHIC,0,9,88,80,56 }, { 52,32, MAT_SULFIDE_CHIMNEY,0,7, 12,10, 9 }
+    { 24,20, MAT_POLAR_BENTHIC,0,9,88,80,56 }, { 52,32, MAT_SULFIDE_CHIMNEY,0,7, 12,10, 9 },
+    { 40,24, MAT_ABYSS_BASALT, 0,6, 10,12,16 }
   };
   const uint8_t *C = cfg[kind]; int NY = C[0], NA = C[1], dn = C[3], NR = NY - 3; uint32_t st = g_geo.nv - bv;
   geo_col(C[5] * 0.01f, C[6] * 0.01f, C[7] * 0.01f, C[2]);
   for (int iy = 0; iy <= NY; iy++) {
-    float t = (kind == 5 && iy > NR) ? 1.0f : (float)iy / (kind == 5 ? NR : NY), lx = ox, lz = oz;
+    float t = (kind >= 5 && iy > NR) ? 1.0f : (float)iy / (kind >= 5 ? NR : NY), lx = ox, lz = oz;
     float y = dn ? (y0 - t * H) : (y0 + t * (kind == 3 || kind == 4 ? H - y0 : H)), rad = R0, flg = 0, rsc = 1.0f, ycr = 0;
     float uvy = t * (kind == 5 ? (out_mouth ? 0.9f : 0.72f) : 1.0f), lat = 0;
     if (dn) rad = (!iy || iy == NY) ? 0.02f : R0 * (1.0f - t + expf(-t * 5.0f)) * (1.0f + 0.12f * sinf(t * 24.0f + sk));
@@ -439,18 +440,19 @@ MG_NOINL void add_fluted_spire(uint32_t bv, int kind, float ox, float oz, float 
     else if (kind == 3) { float p = sk * 1.5f + 0.35f, ln = 0.1f + (sk ? 0.7f : 0.4f) * t * t; lx = cosf(p) * ln; lz = sinf(p) * ln; rad = (0.1f + 0.25f * sqrtf(t) + 0.1f * t * t) * (iy == NY ? 0.5f : 1.0f); lat = 0.45f * cosf(t * 24.0f) * t; }
     else if (kind == 4) { rad = R0 * (0.7f + 0.4f * sinf(t * 3.0f)); if (iy == NY) { rad *= 0.4f; y -= H * 0.35f; } }
     else {
-      lx += 0.45f * sinf(t * 2.5f + sk) * t; lz += 0.35f * cosf(t * 2.0f + sk) * t; rad = R0 * (1.0f - 0.6f * t);
+      lx += 0.45f * sinf(t * 2.5f + sk) * t; lz += 0.35f * cosf(t * 2.0f + sk) * t; rad = R0 * (1.0f - (kind == 6 ? 0.25f : 0.6f) * t);
       if (iy == NR && out_mouth) { out_mouth[0] = lx; out_mouth[1] = y0 + H; out_mouth[2] = lz; out_mouth[3] = rad * 0.65f; }
-      flg = fmaxf(sinf(t * 22.0f + sk), 0); flg *= flg * flg * sinf(t * MG_PI);
+      flg = fmaxf(sinf(t * 22.0f + sk), 0); flg *= flg * flg * sinf(t * MG_PI) * (kind == 6 ? 0.35f : 1.0f);
       if (iy > NR) { int d = iy - NR; rsc = 1.0f - 0.3f * d; ycr = out_mouth ? -0.6f * d : 0.15f * d; if (out_mouth) uvy = 0.92f + 0.03f * d; }
     }
     for (int ia = 0; ia < NA; ia++) {
       float ang = ia * MG_TAU / NA, ca = cosf(ang), sa = sinf(ang), r = rad, yy = y + ycr;
       if (kind == 3) r *= 1.0f + lat * sinf(ang * 10.0f);
-      else if (kind == 5) {
+      else if (kind >= 5) {
         if (iy > NR && out_mouth) r = rad * rsc;
         else { float crg = mg_ridge(ca * 2.2f + sk * 3.0f, t * 5.0f + sa * 2.0f, 3), sh = flg * (1.0f + 0.5f * crg) * R0; r = (rad * (0.75f + 0.4f * crg) + sh) * rsc; yy += 0.25f * sinf(ang * 3.0f) * t - sh * 0.4f; }
-      } else r *= 0.9f + 0.15f * cosf(ang * C[4] + t * 3.5f + sk);
+      }
+      if (kind != 3 && kind != 5) r *= 0.9f + 0.15f * cosf(ang * C[4] + t * 3.5f + sk);
       geo_v(lx + ca * r, yy, lz + sa * r, (float)ia / NA, uvy);
     }
   }
@@ -479,7 +481,7 @@ static float sdf_unified(float x, float y, float z, int id) {
       d = mg_smin(d, sqrtf(dx * dx + dy * dy * 1.2f + dz * dz * 0.85f) - (A[4] + A[5] * u * u) * 0.01f, 0.65f);
     }
     if (id == 2) { float cz = fmaxf(fabsf(z) - 2.0f, 0); return fmaxf(mg_smin(d, mg_len3(x, y - 5.0f, cz) - 0.4f, 0.55f) + (mg_fbm3(x * 0.45f, y * 0.45f, z * 0.45f, 3, 1) - 0.45f) * 0.3f, -y - 0.2f); }
-    d += (mg_fbm3(x * 0.2f, y * 0.2f, z * 0.2f, 3, 1) - 0.5f) * 1.4f;
+    float f = id == 1 ? 0.35f : 0.2f; d += (mg_fbm3(x * f, y * 0.2f, z * f, 3, 1) - 0.5f) * (id == 1 ? 2.4f : 1.4f);
     d = mg_smax(d, -(mg_len2(x / (A[6] * 0.1f), (y - A[7] * 0.1f) / (A[8] * 0.1f)) - 1.0f) * 5.0f, 1.0f);
     return id == 3 ? fmaxf(d, y + 0.45f) : d;
   }
@@ -676,21 +678,21 @@ static void generate_all_geometry(void) {
   };
   for (int i = 0; i < 12; i++) l3_sdf_extract(sc[i]);
 
-  /* 3. UNIFIED FLUTED SPIRES & OPEN-TOP VOLCANIC CHIMNEYS (9 Meshes via 1 int8_t Table!) */
+  /* 3. UNIFIED FLUTED SPIRES, BASALT COLUMNS & OPEN-TOP VOLCANIC CHIMNEYS (10 Meshes via 1 int8_t Table!) */
   float chimney_mouths[3][4];
   {
-    static const int8_t spm[9][8] = {
+    static const int8_t spm[10][8] = {
       { MESH_GLASS_SPONGE,3,4,-3,13, 4,  0, 0 }, { MESH_STALACTITE_CURTAIN,1,6,22,48, 9, 38,11 },
       { MESH_ICE_STALACTITE0,0,4,35,82,30,55, 9 }, { MESH_ICE_STALACTITE1,0,4,35,60,22,48, 9 },
       { MESH_BRINICLE,2,1,-12,90, 0,  0, 0 }, { MESH_POLAR_SPONGE,4,3,-2,10, 4, 26, 7 },
-      { MESH_CHIMNEY0,5,4,-40,73, 0,110,17 }, { MESH_CHIMNEY1,5,4,-40,82, 0,105,17 }, { MESH_CHIMNEY2,5,4,-40,92, 0,115,17 }
+      { MESH_BASALT_PILLAR,6,7,-42,95,16,72,24 },
+      { MESH_CHIMNEY0,5,4,-40,73,28,110,17 }, { MESH_CHIMNEY1,5,4,-40,82,30,105,17 }, { MESH_CHIMNEY2,5,4,-40,92,34,115,17 }
     };
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < 10; i++) {
       const int8_t *p = spm[i]; uint32_t bv = geo_begin_mesh(p[0]); add_mesh_blobs(bv, p[0]);
       for (int s = 0; s < p[2]; s++) {
-        int ch = i >= 6; float h = ch ? (s ? p[4] * (0.15f - 0.02f * s) : p[4] * 0.2f) : (p[4] * 0.2f - p[5] * 0.1f * s);
-        float r = ch ? (p[6] * (s ? 0.01f : 0.02f)) : (p[6] * 0.02f - s * 0.12f), sp = s ? p[7] * 0.1f : 0;
-        add_fluted_spire(bv, p[1], cosf(s * 2.0f) * sp, sinf(s * 2.0f) * sp, p[3] * 0.1f, h, r, i * 10 + s, (ch && !s) ? chimney_mouths[i - 6] : 0);
+        int ch = i >= 7; float h = p[4] * 0.2f - p[5] * 0.1f * s, r = ch ? (p[6] * (s ? 0.01f : 0.02f)) : (p[6] * 0.02f - s * 0.12f), sp = s ? p[7] * 0.1f : 0;
+        add_fluted_spire(bv, p[1], cosf(s * 2.0f) * sp, sinf(s * 2.0f) * sp, p[3] * 0.1f, h, r, i * 10 + s, (ch && !s) ? chimney_mouths[i - 7] : 0);
       }
       geo_end_mesh(p[0], 1);
     }
@@ -698,8 +700,7 @@ static void generate_all_geometry(void) {
 
   /* 4. UNIFIED HEX PRISMS / CRYSTALS / TUBEWORMS / RUBBLE / SEASTARS / BRASH ICE & BLOB CLUSTERS */
   {
-    static const int8_t hx[8][14] = {
-      { MESH_BASALT_PILLAR,    MAT_ABYSS_BASALT,   7,0,22,-42,95,68,68, 1, 9,  9,11,14 },
+    static const int8_t hx[7][14] = {
       { MESH_BRINE_CRYSTALS,   MAT_BRINE_CRYSTAL, 18,3, 9, -3,22,20,13,16,10, 32,95,90 },
       { MESH_VENT_CRYSTAL,     MAT_MINERAL_CRYSTAL,11,3,1, -1, 5, 6, 6,14, 9, 88,68,26 },
       { MESH_ANCHOR_ICE_FLOWER,MAT_POLAR_BENTHIC,  12,3,1, -1, 5, 8, 2,18, 9, 22,84,100 },
@@ -708,12 +709,12 @@ static void generate_all_geometry(void) {
       { MESH_REEF_RUBBLE,      MAT_REEF_ROCK,      7,3, 5,  1, 4, 4, 4,28, 9, 90,84,94 },
       { MESH_POLAR_SEASTAR,    MAT_POLAR_BENTHIC,  5,6, 1,  1, 3, 7, 3,30, 5, 94,16, 8 }
     };
-    for (int m = 0; m < 8; m++) {
-      const int8_t *h = hx[m]; uint32_t bv = geo_begin_mesh(h[0]); add_mesh_blobs(bv, m == 5 ? MESH_VENT_CRYSTAL : h[0]);
+    for (int m = 0; m < 7; m++) {
+      const int8_t *h = hx[m]; uint32_t bv = geo_begin_mesh(h[0]); add_mesh_blobs(bv, m == 4 ? MESH_VENT_CRYSTAL : h[0]);
       for (int c = 0; c < h[2]; c++) {
-        float a = m == 7 ? (c * MG_TAU * 0.2f) : (c * 2.4f), ca = cosf(a), sa = sinf(a), fr = (float)c / h[2], sc_ = m == 7 ? 1.0f : (1.0f - (m == 1 ? 0.65f : 0.45f) * fr);
-        float rd = (c || m >= 6) ? (0.3f + 0.7f * fr) * h[4] * 0.1f : 0, tl = (c || m >= 6) ? (0.2f + (m >= 6 ? 0.8f : fr)) * h[9] * 0.05f : 0.05f, st = sinf(tl);
-        float ln = h[6] * 0.2f * sc_; int gold = m == 1 && (c % 3 == 2);
+        float a = m == 6 ? (c * MG_TAU * 0.2f) : (c * 2.4f), ca = cosf(a), sa = sinf(a), fr = (float)c / h[2], sc_ = m == 6 ? 1.0f : (1.0f - (m == 0 ? 0.65f : 0.45f) * fr);
+        float rd = (c || m >= 5) ? (0.3f + 0.7f * fr) * h[4] * 0.1f : 0, tl = (c || m >= 5) ? (0.2f + (m >= 5 ? 0.8f : fr)) * h[9] * 0.05f : 0.05f, st = sinf(tl);
+        float ln = h[6] * 0.2f * sc_; int gold = m == 0 && (c % 3 == 2);
         geo_col(gold ? 0.9f : h[11] * 0.01f, gold ? 0.85f : h[12] * 0.01f, gold ? 0.5f : h[13] * 0.01f, h[1]);
         add_hex_prism(bv, ca * rd, h[5] * 0.1f, sa * rd, ca * st, cosf(tl), sa * st, ln, h[7] * 0.02f * sc_, h[8] * 0.02f * sc_, h[10] * 0.1f, ln * h[3] * 0.1f);
       }
@@ -865,7 +866,7 @@ static void generate_all_geometry(void) {
         float vz = iz / 28.0f, cp = sinf(vz * MG_PI);
         for (int ix = 0; ix <= 36; ix++) {
           float vx = ix / 18.0f - 1.0f, ax = fabsf(vx), sa = sinf(ax * MG_PI), lz = 1.3f - 1.8f * ax + 0.4f * sa, tz = -1.4f + 0.9f * ax * ax;
-          float th = ((p ? 0.25f : 0.35f) * expf(-ax * ax * 7.5f) + 0.05f * (1.0f - ax)) * cp;
+          float e = expf(-ax * ax * 7.5f), e2 = e * e, th = ((p ? 0.25f : 0.35f) * e + 0.05f * (1.0f - ax)) * (cp + 0.25f * vz * vz * e2 * e2);
           geo_v(vx * 3.0f, 0.25f * sa - 0.15f * ax * ax + (p ? -th : th), lz + (tz - lz) * vz, vx * 0.5f + 0.5f, vz);
         }
       }
@@ -874,7 +875,7 @@ static void generate_all_geometry(void) {
     geo_col(0.1f, 0.15f, 0.2f, MAT_MANTA);
     for (int s = -1; s <= 1; s += 2) add_hex_prism(bv, s * 0.45f, 0, 0.7f, -s * 0.15f, 0, 1, 0.7f, 0.08f, 0.08f, 0.5f, 0.25f);
     float tpts[30], trads[10];
-    for (int i = 0; i < 10; i++) { float u = i / 9.0f; tpts[3 * i] = 0; tpts[3 * i + 1] = -0.05f * u; tpts[3 * i + 2] = -1.4f - 2.2f * u; trads[i] = 0.08f * (1.0f - 0.9f * u); }
+    for (int i = 0; i < 10; i++) { float u = i / 9.0f; tpts[3 * i] = 0; tpts[3 * i + 1] = -0.05f * u; tpts[3 * i + 2] = -1.2f - 2.2f * u; trads[i] = 0.1f * (1.0f - u) * (1.0f - 0.5f * u) + 0.01f; }
     add_tube_ex(bv, tpts, trads, 10, 6, 0, 0);
     geo_end_mesh(MESH_DYN_MANTA, 1);
 
@@ -915,7 +916,8 @@ static void generate_all_geometry(void) {
     { MESH_ICEBERG3,    4,162,149, -96,-1, 89, 16 }, { MESH_ICEBERG,    4,158,145, 92,-1, 87,-52 },
     { MESH_ICEBERG3,    4,130,120, -46,-1,107,-11 }, { MESH_ICEBERG2,   4,132,121, 54,-1,109, 41 },
     { MESH_ICEBERG3,    4,130,120,-112,-1, 59, 20 }, { MESH_ICEBERG2,   4,132,121,110,-1, 61,-40 },
-    { MESH_ICEBERG,     4,185,170, -86,-1,124,120 }, { MESH_ICEBERG3,   4,180,166, 88,-1,126,-78 }
+    { MESH_ICEBERG,     4,185,170, -86,-1,124,120 }, { MESH_ICEBERG3,   4,180,166, 88,-1,126,-78 },
+    { MESH_ICEBERG2,    4, 96, 90, -18,-1,118, 32 }, { MESH_ICEBERG,    4,108,100, 22,-1,125,-45 }
   };
   for (size_t i = 0; i < sizeof(hf) / sizeof(hf[0]); i++)
     geo_add_inst(hf[i].bid, hf[i].tx, hf[i].ty * 0.2f, hf[i].zone * 1000.0f + hf[i].dz * 2.0f, 0, hf[i].ry * 0.02f, 0, hf[i].sx * 0.01f, hf[i].sy * 0.01f, (uint32_t)i);
@@ -930,7 +932,7 @@ static void generate_all_geometry(void) {
     { {MESH_SAND_BOULDER,MESH_REEF_COBBLE,MESH_REEF_RUBBLE,0},               3,0,  3,160,102, 66, 82,38,14,  0, -1, -88, -42,-150, 790, 78 },
     { {MESH_SAND_BOULDER,MESH_REEF_RUBBLE,0,0},                              2,0,  5,140,145, 72, 80,38,14, 10, -1, -88, -42,-150, 770, 70 },
     { {MESH_KELP0,MESH_KELP1,MESH_KELP2,MESH_KELP3},                         4,0, 69,250, 10, 84, 52,34, 8, 29, -1, -88, -14,  50, 590,210 },
-    { {MESH_BASALT_PILLAR,0,0,0},                                            1,1,  5, 22, 12, 78, 68,45, 6, 57,-10,-128, 127,  40, 740, 80 },
+    { {MESH_BASALT_PILLAR,0,0,0},                                            1,1,  5, 34, 12, 78, 68,45, 6, 57,-10,-128, 127,  40, 740, 80 },
     { {MESH_GLASS_SPONGE,MESH_GLASS_SPONGE1,0,0},                            2,1,132, 64, 15, 72, 90, 0,24, 42, -3,-128, 127,   0, 840,110 },
     { {MESH_SEA_FAN,MESH_SEA_FAN1,0,0},                                      2,1,132, 92, 20, 78,105,30,20, 32, -2,-128, 127,  20, 820,125 },
     { {MESH_STALACTITE_CURTAIN,0,0,0},                                       1,3, 32, 20, 45, 78, 42,30, 6, 13,105,-128, 127, 120,  85,  0 },

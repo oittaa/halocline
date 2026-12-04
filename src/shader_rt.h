@@ -173,18 +173,12 @@ static char *load_shader_source_ship(int idx, int use_common, int use_nrc, const
 
 /* ---- Runtime FreeType Palatino (P052-Roman.otf) -> Exact Euclidean SDF Atlas ---- */
 #define FONT_W 2048
-#define FONT_H 1024
-#define FONT_BANDS 8
+#define FONT_H 256
+#define FONT_BANDS 2
 #define FONT_BAND_H 128
 
 static const char FONT_LINES[] =
   "H A L O C L I N E\0"
-  "I   P H O T I C\0"
-  "II   P E L A G I A\0"
-  "III   T W I L I G H T\0"
-  "IV   M A G M A\0"
-  "V   H A L O C L I N E\0"
-  "VI   C R Y O S P H E R E\0"
 #if HALOCLINE_USE_NRC
   "64K  VULKAN  RT  /  NEURAL  RADIANCE  CACHE\0";
 #else
@@ -266,7 +260,7 @@ static float *bake_font_sdf_atlas(void) {
 
   const char *s = FONT_LINES;
   for (int b = 0; b < FONT_BANDS; b++) {
-    int px = (b == 0) ? 94 : (b == 7 ? 38 : 66);
+    int px = b ? 38 : 104;
     ft.px(face, 0, (FT_UInt)px);
     int pen_x = 0, base_y = b * FONT_BAND_H + (FONT_BAND_H + px * 2 / 3) / 2;
     for (int pass = 0; pass < 2; pass++) {

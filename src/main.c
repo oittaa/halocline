@@ -491,6 +491,7 @@ static void vk_mkpipes(const VkPipelineLayout *pls, int pl_stride, const VkShade
 #endif
 }
 
+#ifndef _OPENMP
 static void compile_main_stage_fn(int i, void *ud) {
   int want_nrc = (i == SH_SCENE) && g_nrc.enabled;
   const char *defs = want_nrc ? "#define USE_NRC 1\n" : "";
@@ -501,6 +502,7 @@ static void compile_main_stage_fn(int i, void *ud) {
 #endif
   ((VkShaderModule *)ud)[i] = vk_compile_stage(i, fn, want_nrc, defs);
 }
+#endif
 
 static void resize_targets(float scale);
 
@@ -692,7 +694,7 @@ static void record_frame_ex(float t, int reset_hist, int do_nrc_train, int warm_
   enum { export_mode = 0, spp_idx = 0, spp_total = 1 };
 #endif
   int act = act_at(t);
-  int hist_valid = (!warm_only && !reset_hist && act == g_prev_act && fabsf(t - g_prev_time) < 0.25f) ? 1 : 0;
+  int hist_valid = (!warm_only && !reset_hist && (act == g_prev_act || (act == 1 && !g_prev_act)) && fabsf(t - g_prev_time) < 0.25f) ? 1 : 0;
   static const uint16_t ACT_NDYN[N_ACTS] = { 14006, 14006, 2048, 4096, 1792, 8192, 3216 };
   static const int8_t ACT_AGRP[N_ACTS] = { 0, 0, 2, -1, -1, 1, 3 };
   uint32_t n_dyn = ACT_NDYN[act];
@@ -719,7 +721,7 @@ static void record_frame_ex(float t, int reset_hist, int do_nrc_train, int warm_
     vkCmdResetQueryPool(g_cmd, g_qpool, 0, 2);
     vkCmdWriteTimestamp(g_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_qpool, 0);
 #if HALOCLINE_USE_NRC
-    if (g_nrc.enabled && g_nrc.snap_ready[act] && act != g_nrc.active_snap_act)
+    if (g_nrc.enabled && g_nrc.snap_ready[act] && act != g_nrc.active_snap_act && !(act == 1 && !g_nrc.active_snap_act))
       nrc_record_restore_act(act);
 #endif
   }
@@ -959,10 +961,24 @@ static void preload_all(void) {
   pthread_t mus_thr;
   pthread_create(&mus_thr, 0, music_preload_thread, 0);
 
-  /* Compile 9 main compute shaders in parallel via pthread par_for (zero OpenMP!) */
+  /* Compile 9 main compute shaders in parallel */
   shaderc_init_api();
   VkShaderModule sms[9];
+#ifdef _OPENMP
+  #pragma omp parallel for schedule(static)
+  for (int i = 0; i < 9; i++) {
+    int want_nrc = (i == SH_SCENE) && g_nrc.enabled;
+    sms[i] = vk_compile_stage(i,
+#ifdef HALOCLINE_DEV
+      SH_FILES[i],
+#else
+      0,
+#endif
+      want_nrc, want_nrc ? "#define USE_NRC 1\n" : "");
+  }
+#else
   par_for(9, 9, compile_main_stage_fn, sms);
+#endif
   vk_mkpipes(&g_pl, 0, sms, 9, g_pipes);
   draw_loading(0.25f);
 
