@@ -20,5 +20,5 @@ void main() {
     o += b * sstep(.9, 3., dot(b, lW)) * (.5 - .08 * ld) * (act / 2 == 1 ? .2 : .16);
   }
   for (int k = -2; k <= 2; k++) { vec3 sp = textureLod(uTAA, uv + vec2(iR.x * 12. * float(k), 0), 2.).rgb; o += sp * sstep(2.5, 6., dot(sp, lW)) * (.024 - .008 * float(abs(k))) * (act == 3 ? vec3(1,.8,.6) : vec3(.8,.9,1)); }
-  imageStore(imgBloom, px, vec4(!(dot(o, o) < 1e30) ? vec3(0) : o, ctr.a));
+  imageStore(imgBloom, px, vec4(bad3(o) ? vec3(0) : o, ctr.a));
 }

@@ -80,11 +80,21 @@ static uint32_t *compile_glsl_compute(const char *src, size_t len, const char *n
   return spv;
 }
 
-static const char SHADER_BASE_HDR[] =
+static const char SHADER_BASE_HDR[]
+#ifndef HALOCLINE_DEV
+  __attribute__((section(".rodata.z_shaders"), aligned(1)))
+#endif
+  =
   "#version 460\n"
   "#extension GL_EXT_ray_query : require\n"
   "#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require\n"
   "#extension GL_KHR_memory_scope_semantics : require\n";
+
+static const char SHADER_NRC_EXT[]
+#ifndef HALOCLINE_DEV
+  __attribute__((section(".rodata.z_shaders"), aligned(1)))
+#endif
+  = "#extension GL_NV_cooperative_vector : require\n";
 
 #ifdef HALOCLINE_DEV
 static char *dev_replace_once(char *s, const char *old_s, const char *new_s, size_t *len) {
@@ -126,7 +136,7 @@ static char *load_shader_source_dev(const char *filename, int use_common, int us
   snprintf(path, sizeof path, "src/shaders/%s", filename);
   char *s_fn = read_text_file(path, &l_fn);
 
-  const char *nrc_ext = use_nrc ? "#extension GL_NV_cooperative_vector : require\n" : "";
+  const char *nrc_ext = use_nrc ? SHADER_NRC_EXT : "";
   const char *defs = extra_defs ? extra_defs : "";
 
   size_t tot = sizeof(SHADER_BASE_HDR) + strlen(nrc_ext) + strlen(defs) + l_com + l_nrc + l_fn + 48;
@@ -149,7 +159,7 @@ static const char *shader_blob_at(int idx) {
 
 static char *load_shader_source_ship(int idx, int use_common, int use_nrc, const char *extra_defs, size_t *out_len) {
 #if HALOCLINE_USE_NRC && PACKED_HAS_NRC
-  const char *nrc_ext = use_nrc ? "#extension GL_NV_cooperative_vector : require\n" : "";
+  const char *nrc_ext = use_nrc ? SHADER_NRC_EXT : "";
   const char *s_nrc   = use_nrc ? shader_blob_at(2) : "";
 #else
   (void)use_nrc;

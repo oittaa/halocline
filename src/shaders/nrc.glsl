@@ -2,9 +2,9 @@
 void nrc_blob(inout coopvecNV<float16_t, 64> v, int at, float val, bool wrap) {
   for (int k = 0; k < 4; k++) { float d = abs(val - (float(k) + .5) * .25); if (wrap) d = min(d, 1. - d); v[at + k] = float16_t(exp(-32. * d * d)); }
 }
-coopvecNV<float16_t, 64> nrc_encode(vec3 p, float wZ, vec3 wo, vec3 n, float rgh, vec3 kd, int act) {
+coopvecNV<float16_t, 64> nrc_encode(vec3 p, vec3 wo, vec3 n, float rgh, vec3 kd, int act) {
   coopvecNV<float16_t, 64> v = coopvecNV<float16_t, 64>(float16_t(0));
-  vec3 u = sat3((p + vec3(50,30,35 - wZ)) / vec3(100,60,125));
+  vec3 u = sat3((p + vec3(50, 30, 35. - float(clamp(act - 1, 0, 4)) * 1e3)) / vec3(100,60,125));
   for (int f = 0; f < 11; f++) { float s = exp2(float(f)); for (int c = 0; c < 3; c++) v[3*f + c] = float16_t(abs(fract(u[c] * s) * 2. - 1.) * 2. - 1.); }
   float az = float(act) / 6.; v[33] = float16_t(sin(az * PI)); v[34] = float16_t(cos(az * PI)); v[35] = float16_t(az * 2. - 1.);
   for (int j = 0; j < 2; j++) { vec3 d = j == 0 ? wo : n; nrc_blob(v, 36 + j * 8, acos(clamp(d.y, -1., 1.)) / PI, false); nrc_blob(v, 40 + j * 8, atan(d.z, d.x) / TAU + .5, true); }

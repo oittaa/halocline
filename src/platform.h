@@ -29,30 +29,51 @@ static double now_sec(void) {
   return ts.tv_sec + ts.tv_nsec * 1e-9;
 }
 
-#ifndef _OPENMP
-/* Tiny dynamic work-stealing pthread parallel-for helper (zero OpenMP dependency!) */
-typedef struct { int next, n; void (*fn)(int, void *); void *ud; } ParCtx;
-static void *par_worker(void *p) {
-  ParCtx *c = (ParCtx *)p;
-  for (;;) {
-    int i = __sync_fetch_and_add(&c->next, 1);
-    if (i >= c->n) break;
-    c->fn(i, c->ud);
-  }
-  return 0;
-}
-static void par_for(int n, int nthr, void (*fn)(int, void *), void *ud) {
-  ParCtx ctx = { 0, n, fn, ud };
-  if (nthr > 16) nthr = 16;
-  if (nthr > n)  nthr = n;
-  pthread_t th[16];
-  for (int i = 0; i < nthr; i++) pthread_create(&th[i], 0, par_worker, &ctx);
-  for (int i = 0; i < nthr; i++) pthread_join(th[i], 0);
-}
+#ifdef HALOCLINE_SHIP
+static struct {
+  Display *(*OpenDisplay)(const char *);
+  Window (*CreateWindow)(Display *, Window, int, int, unsigned, unsigned, unsigned, int, unsigned, Visual *, unsigned long, XSetWindowAttributes *);
+  int (*MapWindow)(Display *, Window);
+  int (*NextEvent)(Display *, XEvent *);
+  Atom (*InternAtom)(Display *, const char *, Bool);
+  Status (*SendEvent)(Display *, Window, Bool, long, XEvent *);
+  int (*Flush)(Display *);
+  int (*Pending)(Display *);
+  int (*WarpPointer)(Display *, Window, Window, int, int, unsigned, unsigned, int, int);
+  KeySym (*LookupKeysym)(XKeyEvent *, int);
+} x11;
+static struct {
+  int (*open)(snd_pcm_t **, const char *, snd_pcm_stream_t, int);
+  int (*set_params)(snd_pcm_t *, snd_pcm_format_t, snd_pcm_access_t, unsigned, unsigned, int, unsigned);
+  snd_pcm_sframes_t (*writei)(snd_pcm_t *, const void *, snd_pcm_uframes_t);
+  int (*recover)(snd_pcm_t *, int, int);
+  int (*delay)(snd_pcm_t *, snd_pcm_sframes_t *);
+} alsa;
+#define XOpenDisplay       x11.OpenDisplay
+#define XCreateWindow      x11.CreateWindow
+#define XMapWindow         x11.MapWindow
+#define XNextEvent         x11.NextEvent
+#define XInternAtom        x11.InternAtom
+#define XSendEvent         x11.SendEvent
+#define XFlush             x11.Flush
+#define XPending           x11.Pending
+#define XWarpPointer       x11.WarpPointer
+#define XLookupKeysym      x11.LookupKeysym
+#define snd_pcm_open       alsa.open
+#define snd_pcm_set_params alsa.set_params
+#define snd_pcm_writei     alsa.writei
+#define snd_pcm_recover    alsa.recover
+#define snd_pcm_delay      alsa.delay
 #endif
 
 static void platform_init(void) {
   if (g_headless) return;
+#ifdef HALOCLINE_SHIP
+  static const char xnames[] =
+    "XOpenDisplay\0XCreateWindow\0XMapWindow\0XNextEvent\0XInternAtom\0"
+    "XSendEvent\0XFlush\0XPending\0XWarpPointer\0XLookupKeysym\0";
+  dl_load_tbl("libX11.so.6", xnames, (void **)&x11);
+#endif
   x_dpy = XOpenDisplay(0);
 #ifdef HALOCLINE_DEV
   if (!x_dpy) { fprintf(stderr, "Cannot open X display\n"); _exit(1); }
@@ -182,6 +203,10 @@ static void audio_start(double from_sec) {
   a_stamp = t0;
 #ifdef HALOCLINE_DEV
   if (g_headless || getenv("HALOCLINE_NOAUDIO")) return;
+#else
+  static const char anames[] =
+    "snd_pcm_open\0snd_pcm_set_params\0snd_pcm_writei\0snd_pcm_recover\0snd_pcm_delay\0";
+  dl_load_tbl("libasound.so.2", anames, (void **)&alsa);
 #endif
   if (snd_pcm_open(&a_pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0) return;
   if (snd_pcm_set_params(a_pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, AUDIO_SR, 1, 60000) < 0) return;

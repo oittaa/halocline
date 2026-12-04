@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 
 HALOCLINE_USE_NRC="${HALOCLINE_USE_NRC:-1}"
-HALOCLINE_NO_OMP="${HALOCLINE_NO_OMP:-0}"
+HALOCLINE_NO_OMP="${HALOCLINE_NO_OMP:-1}"
 EXTRA_SHIP_FLAGS="${EXTRA_SHIP_FLAGS:-}"
 ALLOW_OVER_64K="${ALLOW_OVER_64K:-0}"
 
@@ -20,13 +20,14 @@ HALOCLINE_USE_NRC="$HALOCLINE_USE_NRC" python3 tools/pack_shaders.py
 CC="${CC:-gcc}"
 OMP_FLAG="-fopenmp"
 if [ "$HALOCLINE_NO_OMP" = "1" ]; then OMP_FLAG=""; fi
-LIBS="-lX11 -lasound -lm -lpthread -ldl $OMP_FLAG"
+LIBS="-lm -lpthread -ldl $OMP_FLAG"
 
 # Core ABI-safe size flags (never use -fshort-enums w/ Vulkan or stack-boundary < 4 w/ glibc SSE!)
 CORE_FLAGS="-DHALOCLINE_SHIP -DHALOCLINE_USE_NRC=$HALOCLINE_USE_NRC $EXTRA_SHIP_FLAGS \
  -I/usr/include/freetype2 -msse4.1 $OMP_FLAG -fcf-protection=none -U_FORTIFY_SOURCE \
  -falign-functions=1 -falign-jumps=1 -falign-loops=1 -falign-labels=1 \
- -ffast-math -fno-math-errno -fno-trapping-math -mpreferred-stack-boundary=4 \
+ -fno-math-errno -funsafe-math-optimizations -fno-associative-math -ffinite-math-only \
+ -fno-trapping-math -fno-signed-zeros -mpreferred-stack-boundary=4 \
  -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-stack-protector \
  -ffile-prefix-map=$PWD=. -fno-ident -fno-plt -ffunction-sections -fdata-sections \
  -fno-pie -no-pie -Wl,--gc-sections -Wl,--as-needed -Wl,--build-id=none -Wl,-z,norelro \
@@ -41,16 +42,17 @@ SIZE_COMMON="-fmerge-all-constants -fomit-frame-pointer -fno-jump-tables \
 SIZE_NAME="$SIZE_COMMON -Wl,--sort-section=name"
 SIZE_ALIGN="$SIZE_COMMON -Wl,--sort-section=alignment"
 
-WIN387="-mfpmath=387 -fno-gcse -fno-tree-sra -fno-strict-aliasing -fno-cse-follow-jumps"
+WIN_BASE="-fno-gcse -fno-tree-sra -fno-strict-aliasing -fno-cse-follow-jumps"
+WIN387="-mfpmath=387 $WIN_BASE"
 NOINL_EXTRA="-fno-inline-small-functions -fno-inline-functions"
 
 PROFILES=(
+  "Oz-ssea|-Oz $LZMA_PASS $SIZE_ALIGN $WIN_BASE"
+  "Os-ssea|-Os $LZMA_PASS $SIZE_ALIGN $WIN_BASE"
+  "Oz-ssen|-Oz $LZMA_PASS $SIZE_NAME $WIN_BASE"
+  "Oz-sseni|-Oz $LZMA_PASS $SIZE_ALIGN $WIN_BASE $NOINL_EXTRA"
   "Oz-387a|-Oz $LZMA_PASS $SIZE_ALIGN $WIN387"
-  "Oz-387n|-Oz $LZMA_PASS $SIZE_NAME $WIN387"
   "Os-387a|-Os $LZMA_PASS $SIZE_ALIGN $WIN387"
-  "Oz-387ni|-Oz $LZMA_PASS $SIZE_ALIGN $WIN387 $NOINL_EXTRA"
-  "Oz-align|-Oz $LZMA_PASS $SIZE_ALIGN"
-  "Oz-size|-Oz $LZMA_PASS $SIZE_NAME"
 )
 
 CAND_PATHS=()
@@ -87,6 +89,25 @@ def inspect_and_sstrip(path: str):
             end_s = b.find(0, shstr_off + sh_name)
             name = bytes(b[shstr_off + sh_name : end_s]).decode("ascii", errors="ignore")
             sec[name] = (sh_offset, sh_size)
+
+    # Prune dead zero-sized PHDRs (PT_NOTE, PT_GNU_PROPERTY, PT_GNU_STACK) in-place & zero vacated slots
+    live_phdrs = []
+    for i in range(e_phnum):
+        off = e_phoff + i * e_phentsize
+        p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = struct.unpack_from("<IIQQQQQQ", b, off)
+        if p_filesz == 0 and p_memsz == 0 and p_type in (4, 0x6474e551, 0x6474e553):
+            continue
+        live_phdrs.append(bytearray(b[off : off + e_phentsize]))
+    if len(live_phdrs) < e_phnum:
+        new_phnum = len(live_phdrs)
+        new_phsz = new_phnum * e_phentsize
+        for j, ph in enumerate(live_phdrs):
+            if struct.unpack_from("<I", ph, 0)[0] == 6:  # PT_PHDR
+                struct.pack_into("<QQ", ph, 32, new_phsz, new_phsz)
+            b[e_phoff + j * e_phentsize : e_phoff + (j + 1) * e_phentsize] = ph
+        b[e_phoff + new_phsz : e_phoff + e_phnum * e_phentsize] = b"\x00" * ((e_phnum - new_phnum) * e_phentsize)
+        e_phnum = new_phnum
+        struct.pack_into("<H", b, 56, e_phnum)
 
     end = e_phoff + e_phentsize * e_phnum
     for i in range(e_phnum):
@@ -222,8 +243,8 @@ with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
 
     # Exhaustive multi-strategy sweep on top-2 compiler profiles
     for _, pname, _, elf, sc, so, se in probe_scores[:2]:
-        # Strategy 1: Unified raw LZMA1 (full lc=0..4, lp=0..1, pb=0..2, nice=64..273, mf=bt4|bt2 sweep)
-        u_cfg, u_bytes = sweep_chunk(pool, elf, "raw", ("--x86", ""), (0, 1, 2, 3, 4), (0, 1), (0, 1, 2), (64, 128, 273), (0,), ("bt4", "bt2"))
+        # Strategy 1: Unified raw LZMA1 (full lc=0..4, lp=0..1, pb=0..2, nice=48..273, mf=bt4|bt2 sweep)
+        u_cfg, u_bytes = sweep_chunk(pool, elf, "raw", ("--x86", ""), (0, 1, 2, 3, 4), (0, 1), (0, 1, 2), (48, 64, 128, 273), (0,), ("bt4", "bt2"))
         u_drop, u_stub, u_ext = build_uni_raw_dropper(u_bytes, u_cfg)
         cand_list = [("uni-raw", u_drop, u_stub, u_ext, f"bcj='{u_cfg[0]}' lc={u_cfg[2]} lp={u_cfg[3]} pb={u_cfg[4]} nice={u_cfg[5]} mf={u_cfg[6]}")]
 

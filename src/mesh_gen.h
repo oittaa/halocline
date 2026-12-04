@@ -236,6 +236,15 @@ MG_NOINL float sample_tg(const TerrainGrid *g, float x, float z) {
   return l3_bilerp(g->H, g->N + 1, mg_clamp((x - g->x0) / (g->x1 - g->x0), 0, 0.9999f) * g->N, mg_clamp((z - g->z0) / (g->z1 - g->z0), 0, 0.9999f) * g->N, 0, 0);
 }
 
+typedef struct { float *H; int zone, N, G; float x0, dx, z0, dz; } TerrCtx;
+#ifndef _OPENMP
+static void terrain_row_fn(int iz, void *ud) {
+  TerrCtx *c = (TerrCtx *)ud;
+  float z = c->z0 + iz * c->dz;
+  for (int ix = 0; ix <= c->N; ix++) c->H[iz * c->G + ix] = eval_terrain_h(c->zone, c->x0 + ix * c->dx, z);
+}
+#endif
+
 /* ==== BUILDER 1: Unified Eroded Terrain (512^2 / 400^2 + 700K-900K Spike-Free Droplets!) ==== */
 MG_NOINL void build_eroded_terrain(const int16_t *tc) {
   int mid = tc[0], zone = tc[1], N = tc[2], G = N + 1;
@@ -245,9 +254,12 @@ MG_NOINL void build_eroded_terrain(const int16_t *tc) {
   float *H = g->H, *F = (float *)malloc((size_t)G * G * 4u);
 #ifdef _OPENMP
   #pragma omp parallel for schedule(static)
-#endif
   for (int iz = 0; iz <= N; iz++)
     for (int ix = 0; ix <= N; ix++) H[iz * G + ix] = eval_terrain_h(zone, x0 + ix * dx, z0 + iz * dz);
+#else
+  TerrCtx tctx = { H, zone, N, G, x0, dx, z0, dz };
+  par_for(G, 16, terrain_row_fn, &tctx);
+#endif
   l3_erode_terrain(H, F, G, tc[7] * 10000, 0x11A3B5u + (uint32_t)zone * 0x111111u);
 
   if (zone == 2) { /* Act 3 Magma: strictly monotonic downhill tributary spines + C1 smooth carved gullies! */

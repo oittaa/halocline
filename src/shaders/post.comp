@@ -12,7 +12,7 @@ void main() {
   if (any(isnan(hdr))) { atomicAdd(syncRaw[sB], 1u); hdr = vec3(0); }
   if (any(isinf(hdr))) { atomicAdd(syncRaw[sB + 1u], 1u); hdr = vec3(0); }
 #else
-  if (!(dot(hdr, hdr) < 1e30)) hdr = vec3(0);
+  if (bad3(hdr)) hdr = vec3(0);
 #endif
   const float eM[7] = float[7](1.1, 1.1, 1.4, 1.15, 1.3, 1., .95);
   vec3 lW = vec3(.21,.72,.07), v = hdr * eM[clamp(act, 0, 6)] * pc.exposure, col = sat3((v * (2.51 * v + .03)) / (v * (2.43 * v + .59) + .14));

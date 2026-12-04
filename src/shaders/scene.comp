@@ -3,7 +3,6 @@ layout(local_size_x = 8, local_size_y = 8) in;
 
 int gA; float gT, gPR, gHt; uint gR; bool gS; vec3 gSg, gAm, gSD, gSC, gPA, gPN;
 float rnd() { gR = pcgHash(gR); return u01(gR); }
-vec4 n3(vec3 p) { return textureLod(uNoise3D, p, 0.); }
 float md(vec3 a, vec3 b) { return max(dot(a, b), 0.); }
 float pm(vec3 a, vec3 b, float p) { return pow(md(a, b), p); }
 vec3 cosH(vec3 n) { float u = rnd(), r = sqrt(u), p = TAU * rnd(); vec3 t = orthoT(n); return normalize(t * (r * cos(p)) + cross(n, t) * (r * sin(p)) + n * sqrt(max(1. - u, 0.))); }
@@ -301,7 +300,7 @@ vec3 shadeRefr(vec3 base, HitInfo h, vec3 rd, vec3 N, float rgh) {
 void main() {
   ivec2 px = ivec2(gl_GlobalInvocationID.xy); if (px.x >= int(pc.w) || px.y >= int(pc.h)) return;
   gA = int((pc.flags >> 8u) & 255u); gT = pc.time; gS = false; gR = pcgHash(uint(px.x) + uint(px.y) * 4099u + pc.frame * 131071u + 17u);
-  bool a4 = gA == 4, a6 = gA == 6; vec3 ro, ta, fw, rt, up; float fv = getCamera(gT, ro, ta).x, wZ = float(clamp(gA - 1, 0, 4)) * 1e3; camBasis(ro, ta, fw, rt, up);
+  bool a4 = gA == 4, a6 = gA == 6; vec3 ro, ta, fw, rt, up; float fv = getCamera(gT, ro, ta).x; camBasis(ro, ta, fw, rt, up);
   vec2 uv = (vec2(px) + .5 + vec2(pc.jx, pc.jy)) / vec2(pc.w, pc.h), nd = (uv * 2. - 1.) * vec2(float(pc.w) / float(pc.h), -1.) * tan(radians(fv) * .5);
   vec3 rd = normalize(fw + rt * nd.x + up * nd.y); setOpt(ro); vec3 sg0 = gSg, am0 = gAm, sd0 = gSD, sc0 = gSC, bg = am0 * (.3 + 1.1 * sat(rd.y * .5 + .5)), a3S = vec3(0);
 
@@ -356,7 +355,7 @@ void main() {
 
 #ifdef USE_NRC
   if ((pc.flags & 4u) != 0u) {
-    coopvecNV<float16_t, 64> ft = nrc_encode(nP, wZ, -rd, gPN, gPR, gPA, gA); vec3 nR = nrc_eval(ft);
+    coopvecNV<float16_t, 64> ft = nrc_encode(nP, -rd, gPN, gPR, gPA, gA); vec3 nR = nrc_eval(ft);
 #ifdef HALOCLINE_DEV
     if (wNrc && !a6) col = (pc.flags & 8u) != 0u ? nR : col + gPA * nR * exp(-sg0 * hT) * (gA == 3 ? .5 : .2);
 #else
@@ -372,6 +371,6 @@ void main() {
   vec4 vl = marchAt(ro, rd, vT); col = col * vl.a + vl.rgb;
   if (!a6) col += waterLife(ro, rd, vT);
   if (hB > .01) { float mn = exp(-pow((uv.y - .5 - ro.y * .8) * 7., 2.)); col = mix(col, vec3(.06,.3,.3) + thinFilm(.3 + mn) * mn * .2, hB * (.1 + .4 * mn)); }
-  imageStore(imgScene, px, vec4(!(dot(col, col) < 1e30) ? am0 : clamp(col, 0., 20.), (gH && hit.dyn && !hP) ? -finD : finD));
+  imageStore(imgScene, px, vec4(bad3(col) ? am0 : clamp(col, 0., 20.), (gH && hit.dyn && !hP) ? -finD : finD));
   imageStore(imgAux, px, vec4(gPN * .5 + .5, gPR));
 }

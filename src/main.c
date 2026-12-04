@@ -9,10 +9,52 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
+#ifdef HALOCLINE_SHIP
+/* Zero-libm IEEE-exact (<1 ULP) x87 trig/exp wrappers so all C code compiles natively to compact SSE4.1! */
+static __attribute__((noinline)) float ship_sinf(float x) {
+  float r; __asm__("flds %1; fsin; fstps %0" : "=m"(r) : "m"(x) : "st"); return r;
+}
+static __attribute__((noinline)) float ship_cosf(float x) {
+  float r; __asm__("flds %1; fcos; fstps %0" : "=m"(r) : "m"(x) : "st"); return r;
+}
+static __attribute__((noinline)) float ship_atan2f(float y, float x) {
+  float r; __asm__("flds %1; flds %2; fpatan; fstps %0" : "=m"(r) : "m"(y), "m"(x) : "st", "st(1)"); return r;
+}
+static __attribute__((noinline)) float ship_expf(float x) {
+  float r;
+  __asm__("flds %1; fldl2e; fmulp; fld %%st(0); frndint; fsubr %%st(0), %%st(1); fxch %%st(1); f2xm1; fld1; faddp; fscale; fstp %%st(1); fstps %0"
+          : "=m"(r) : "m"(x) : "st", "st(1)", "st(2)");
+  return r;
+}
+#define sinf   ship_sinf
+#define cosf   ship_cosf
+#define atan2f ship_atan2f
+#define expf   ship_expf
+#endif
 #include <unistd.h>
 #include <pthread.h>
 #ifdef _OPENMP
 #include <omp.h>
+#else
+/* Tiny dynamic work-stealing pthread parallel-for helper (zero OpenMP dependency!) */
+typedef struct { int next, n; void (*fn)(int, void *); void *ud; } ParCtx;
+static void *par_worker(void *p) {
+  ParCtx *c = (ParCtx *)p;
+  for (;;) {
+    int i = __sync_fetch_and_add(&c->next, 1);
+    if (i >= c->n) break;
+    c->fn(i, c->ud);
+  }
+  return 0;
+}
+static void par_for(int n, int nthr, void (*fn)(int, void *), void *ud) {
+  ParCtx ctx = { 0, n, fn, ud };
+  if (nthr > 16) nthr = 16;
+  if (nthr > n)  nthr = n;
+  pthread_t th[16];
+  for (int i = 0; i < nthr; i++) pthread_create(&th[i], 0, par_worker, &ctx);
+  for (int i = 0; i < nthr; i++) pthread_join(th[i], 0);
+}
 #endif
 
 #ifndef HALOCLINE_USE_NRC

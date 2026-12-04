@@ -124,20 +124,28 @@ MACRO_CANDIDATES = [
     "float16_t",
     "coopvecNV",
     "atomicAdd",
+    "local_size_x",
     "readonly",
     "uniform",
     "sampler2D",
     "sampler3D",
+    "rgba16f",
     "image2D",
     "image3D",
     "refract",
     "reflect",
+    "binding",
+    "layout",
+    "std430",
+    "buffer",
     "return",
     "length",
     "float",
     "clamp",
     "fract",
     "const",
+    "rgba8",
+    "false",
     "ivec2",
     "ivec3",
     "uvec2",
@@ -145,11 +153,17 @@ MACRO_CANDIDATES = [
     "uvec4",
     "cross",
     "floor",
+    "true",
+    "void",
+    "bool",
+    "else",
     "vec3",
     "vec2",
     "vec4",
     "uint",
     "sqrt",
+    "int",
+    "for",
     "mix",
     "dot",
     "max",
@@ -159,6 +173,7 @@ MACRO_CANDIDATES = [
     "abs",
     "exp",
     "pow",
+    "if",
 ]
 
 # Single uppercase letters excluding numeric suffixes E, F, U
@@ -383,12 +398,27 @@ def collect_tok_counts(texts: list) -> Counter:
     return tok_counts
 
 
+def collect_standalone_swizzles(texts: list) -> set:
+    """Collect unrenamed standalone swizzle-like identifiers (not preceded by '.') so unused ones can be safely reused."""
+    found = set()
+    for txt in texts:
+        for line in txt.splitlines():
+            s = line.strip()
+            if s.startswith(("#version", "#extension", "#pragma", "#ifdef", "#ifndef", "#endif", "#else", "#if", "#elif")):
+                continue
+            for m in re.finditer(r"(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*)\b", line):
+                w = m.group(1)
+                if is_swizzle(w):
+                    found.add(w)
+    return found
+
+
 def build_ident_pool(used: set, needed: int, allow_1char: bool = True, letters_only_2c: bool = False) -> list:
     pool = []
     if allow_1char:
-        # 1a. Top-11 non-swizzle 1-char lowercase letters: c, d, h, i, j, k, l, m, n, o, v
+        # 1a. All unused 1-char lowercase letters (including swizzle letters not used standalone in this scope!)
         for c in string.ascii_lowercase:
-            if c not in used and not is_swizzle(c):
+            if c not in used:
                 pool.append(c)
         # 1b. Any leftover single uppercase letters not claimed by macros!
         for c in MACRO_1CHAR:
@@ -399,7 +429,7 @@ def build_ident_pool(used: set, needed: int, allow_1char: bool = True, letters_o
     for c1 in string.ascii_lowercase:
         for c2 in c2_alpha:
             s = c1 + c2
-            if s not in used and not is_swizzle(s):
+            if s not in used:
                 pool.append(s)
     if letters_only_2c and len(pool) < needed:
         for c1 in string.ascii_lowercase:
@@ -520,11 +550,12 @@ def build_scoped_renames(files: dict, stages: list, use_nrc: bool, macro_vals: s
 
     all_uc_counts = collect_tok_counts(list(shared_srcs) + other_uc_texts)
     exported_ranked = sorted(shared_exported, key=lambda w: (-all_uc_counts[w], w))
+    uc_swiz = collect_standalone_swizzles(list(shared_srcs) + other_uc_texts)
 
-    one_char_pool = [c for c in string.ascii_lowercase if c not in used_base and not is_swizzle(c)] + [
+    one_char_pool = [c for c in string.ascii_lowercase if c not in used_base and c not in uc_swiz] + [
         c for c in MACRO_1CHAR if c not in used_base
     ]
-    two_char_pool = build_ident_pool(used_base, len(exported_ranked) + 64, allow_1char=False, letters_only_2c=letters_only_2c)
+    two_char_pool = build_ident_pool(used_base | uc_swiz, len(exported_ranked) + 64, allow_1char=False, letters_only_2c=letters_only_2c)
 
     shared_rename = {}
     i1, i2 = 0, 0
@@ -539,7 +570,8 @@ def build_scoped_renames(files: dict, stages: list, use_nrc: bool, macro_vals: s
 
     # Private locals inside common.glsl/nrc.glsl reuse compact pool without blocking stages
     sh_priv_ranked = sorted(shared_private, key=lambda w: (-all_uc_counts[w], w))
-    sh_priv_pool = build_ident_pool(used_base | shared_targets, len(sh_priv_ranked), allow_1char=True, letters_only_2c=letters_only_2c)
+    sh_swiz = collect_standalone_swizzles(shared_srcs)
+    sh_priv_pool = build_ident_pool(used_base | shared_targets | sh_swiz, len(sh_priv_ranked), allow_1char=True, letters_only_2c=letters_only_2c)
     header_rename = dict(shared_rename)
     for i, w in enumerate(sh_priv_ranked):
         header_rename[w] = sh_priv_pool[i]
@@ -547,15 +579,16 @@ def build_scoped_renames(files: dict, stages: list, use_nrc: bool, macro_vals: s
     stage_renames = {}
     for fn, uc, _, _ in stages:
         st_counts = collect_tok_counts([files[fn]])
+        st_swiz = collect_standalone_swizzles([files[fn]])
         if uc:
             priv_ranked = [w for w, _ in st_counts.most_common() if w not in shared_exported]
-            st_pool = build_ident_pool(used_base | shared_targets, len(priv_ranked), allow_1char=True, letters_only_2c=letters_only_2c)
+            st_pool = build_ident_pool(used_base | shared_targets | st_swiz, len(priv_ranked), allow_1char=True, letters_only_2c=letters_only_2c)
             ren = dict(shared_rename)
             for i, w in enumerate(priv_ranked):
                 ren[w] = st_pool[i]
         else:
             all_ranked = [w for w, _ in st_counts.most_common()]
-            st_pool = build_ident_pool(used_base, len(all_ranked), allow_1char=True, letters_only_2c=letters_only_2c)
+            st_pool = build_ident_pool(used_base | st_swiz, len(all_ranked), allow_1char=True, letters_only_2c=letters_only_2c)
             ren = {w: st_pool[i] for i, w in enumerate(all_ranked)}
         stage_renames[fn] = ren
     return header_rename, stage_renames
@@ -678,8 +711,8 @@ def main():
     # Sweep macro count, min keyword length, 1-char threshold & 2-char alphabet to pick strictly smallest LZMA!
     best = None
     sweep_cfgs = [(0, 3, 25, True), (0, 3, 60, False)]
-    for max_mac in (12, 18, 23, 30):
-        for min_kl in (3, 4, 5):
+    for max_mac in (12, 18, 23, 30, 34):
+        for min_kl in (2, 3, 4, 5):
             for sh_min in (15, 40, 80, 999):
                 for lo2 in (False, True):
                     sweep_cfgs.append((max_mac, min_kl, sh_min, lo2))
@@ -715,7 +748,7 @@ def main():
         "/* Generated by tools/pack_shaders.py — do not edit by hand */",
         "#pragma once",
         f"#define PACKED_HAS_NRC {1 if use_nrc else 0}",
-        'static const char SHADER_BLOB[] __attribute__((section(".rodata.z_shaders"))) =',
+        'static const char SHADER_BLOB[] __attribute__((section(".rodata.z_shaders"), aligned(1))) =',
     ]
     for name, txt in entries:
         lines.append(f'  /* {name} ({len(txt)} B) */ "{c_escape(txt)}\\0"')

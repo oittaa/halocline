@@ -48,6 +48,8 @@ layout(push_constant) uniform PC {
 
 float sat(float x) { return clamp(x, 0., 1.); }
 vec3 sat3(vec3 x) { return clamp(x, 0., 1.); }
+bool bad3(vec3 v) { return !(dot(v, v) < 1e30); }
+vec4 n3(vec3 p) { return textureLod(uNoise3D, p, 0.); }
 float sstep(float a, float b, float x) { float t = sat((x - a) / (b - a)); return t * t * (3. - 2. * t); }
 vec3 orthoT(vec3 n) { return normalize(cross(n, abs(n.y) < .9 ? vec3(0,1,0) : vec3(1,0,0))); }
 vec3 fogUW(vec3 c, vec3 a, vec3 s, float d) { return mix(a, c, exp(-s * d)); }

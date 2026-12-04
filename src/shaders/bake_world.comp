@@ -1,7 +1,6 @@
 /* bake_world.comp — 256^3 curl-advected Kelvin-Helmholtz mushroom plume volume */
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 
-vec4 n3(vec3 p) { return textureLod(uNoise3D, p, 0.); }
 vec3 curlN(vec3 u) {
   vec2 e = vec2(.02, 0); vec3 c = n3(u).rgb, x = n3(u + e.xyy).rgb - c, y = n3(u + e.yxy).rgb - c, z = n3(u + e.yyx).rgb - c;
   return vec3(y.z - z.y, z.x - x.z, x.y - y.x) * 2.;

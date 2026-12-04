@@ -436,6 +436,41 @@ static void truepeak(const float *L, const float *R, float *pk, int n) {
 }
 #endif
 
+#ifndef _OPENMP
+typedef struct { float *bus; int hop, ev_next; volatile int ev_lock; } SynthParCtx;
+static void hl_ev_worker(int tid, void *ud) {
+  (void)tid;
+  SynthParCtx *ctx = (SynthParCtx *)ud;
+  float *bus = ctx->bus; int hop = ctx->hop;
+  hl_ftz();
+  float *b = 0; int bcap = 0;
+  for (;;) {
+    int j = __sync_fetch_and_add(&ctx->ev_next, 1);
+    if (j >= HL_NEV) break;
+    const HlEv *e = &HL_EV[j]; const HlTrack *T = &HL_TR[e->tr]; const HlTrCfg *C = &T->cfg;
+    int n = (int)((e->len + C->tail4 * 0.25f) * HL_SR) + 1, s0 = (int)(e->t * HL_SR);
+    if (s0 >= HL_NS || n <= 0) continue;
+    if (s0 + n > HL_NS) n = HL_NS - s0;
+    if (n > bcap) b = (float *)realloc(b, (size_t)2 * (size_t)(bcap = n) * 4);
+    memset(b, 0, (size_t)2 * (size_t)n * 4);
+    int eng = C->p.vs >> 4;
+    if (eng == HL_V_OSC) hl_v_osc(e, b, n);
+    else if (eng == HL_V_MODAL) hl_v_modal(e, b, n);
+    else hl_v_perc(e, b, n);
+    float gn = dbl(C->gain4 * 0.25f), pn = C->pan * 0.01f, pl = pn < 0 ? 1.f : 1.f - pn, pr = pn > 0 ? 1.f : 1.f + pn;
+    float fs = hl_cv(&T->c[HL_FXS], e->t, 1.f), g3[3] = {1.f, C->rev * 0.01f * fs, C->dly * 0.01f * fs}, vg = gn;
+    while (__sync_lock_test_and_set(&ctx->ev_lock, 1)) while (ctx->ev_lock) __asm__("pause");
+    for (int i = 0; i < n; i++) {
+      if ((i & 63) == 0) vg = gn * dbl(hl_cv(&T->c[HL_VOL], (s0 + i) * HL_ISR, 0.f));
+      int idx = s0 + i; float s[2] = {b[i] * vg * pl, b[n + i] * vg * pr};
+      for (int k = 0; k < 6; k++) bus[(size_t)k * HL_NS + idx] += s[k & 1] * g3[k >> 1];
+      audio_sync[C->sch][idx / hop] += 0.5f * (s[0] * s[0] + s[1] * s[1]);
+    }
+    __sync_lock_release(&ctx->ev_lock);
+  }
+}
+#endif
+
 /* ---------------------------------------------------------------- 5. Direct-to-Bus Render Pipeline */
 static void synth_render_all(void (*score_fn)(void)) {
 #ifndef HALOCLINE_SHIP
@@ -458,23 +493,19 @@ static void synth_render_all(void (*score_fn)(void)) {
 
   /* 1. Direct-to-Bus Parallel Event Synthesis (lock-free work-stealing + spinlock; zero GOMP_loop/critical symbols!) */
   float *bus = (float *)calloc((size_t)HL_NS * 6, 4);
-  int hop = HL_SR / SYNC_HZ, ev_next = 0;
+  int hop = HL_SR / SYNC_HZ;
 #ifndef HALOCLINE_SHIP
   tA = omp_get_wtime();
 #endif
 #ifdef _OPENMP
+  int ev_next = 0;
   volatile int ev_lock = 0;
   #pragma omp parallel
-#endif
   {
     hl_ftz();
     float *b = 0; int bcap = 0;
     for (;;) {
-#ifdef _OPENMP
       int j = __sync_fetch_and_add(&ev_next, 1);
-#else
-      int j = ev_next++;
-#endif
       if (j >= HL_NEV) break;
       const HlEv *e = &HL_EV[j]; const HlTrack *T = &HL_TR[e->tr]; const HlTrCfg *C = &T->cfg;
       int n = (int)((e->len + C->tail4 * 0.25f) * HL_SR) + 1, s0 = (int)(e->t * HL_SR);
@@ -488,9 +519,7 @@ static void synth_render_all(void (*score_fn)(void)) {
       else hl_v_perc(e, b, n);
       float gn = dbl(C->gain4 * 0.25f), pn = C->pan * 0.01f, pl = pn < 0 ? 1.f : 1.f - pn, pr = pn > 0 ? 1.f : 1.f + pn;
       float fs = hl_cv(&T->c[HL_FXS], e->t, 1.f), g3[3] = {1.f, C->rev * 0.01f * fs, C->dly * 0.01f * fs}, vg = gn;
-#ifdef _OPENMP
       while (__sync_lock_test_and_set(&ev_lock, 1)) {}
-#endif
       for (int i = 0; i < n; i++) {
         if ((i & 63) == 0) vg = gn * dbl(hl_cv(&T->c[HL_VOL], (s0 + i) * HL_ISR, 0.f));
         int idx = s0 + i; float s[2] = {b[i] * vg * pl, b[n + i] * vg * pr};
@@ -500,14 +529,16 @@ static void synth_render_all(void (*score_fn)(void)) {
         tr_pk[e->tr] = fmaxf(tr_pk[e->tr], fmaxf(fabsf(s[0]), fabsf(s[1]))); tr_sm[e->tr] += (double)s[0] * s[0] + (double)s[1] * s[1];
 #endif
       }
-#ifdef _OPENMP
       __sync_lock_release(&ev_lock);
-#endif
     }
 #ifndef HALOCLINE_SHIP
     free(b);
 #endif
   }
+#else
+  SynthParCtx sctx = { bus, hop, 0, 0 };
+  par_for(16, 16, hl_ev_worker, &sctx);
+#endif
 #ifndef HALOCLINE_SHIP
   for (int t = 0; t < NTR; t++) { HL_TRPK[t] = 20.f * log10f(tr_pk[t] + 1e-9f); HL_TRRMS[t] = (float)(10.0 * log10(tr_sm[t] / (2.0 * HL_NS) + 1e-12)); }
   HL_TM[0] = omp_get_wtime() - tA; HL_TM[1] = 0.0; tA = omp_get_wtime();

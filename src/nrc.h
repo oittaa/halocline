@@ -183,7 +183,7 @@ static void nrc_init(int enable_nrc) {
   for (int k = 0; k < 2; k++) {
     vk_mk_dsl_pl(bd, cnts[k], pusz[k], &N->dsl[k], &N->pl[k]);
     sms[k] = vk_compile_stage(9 + k, k ? "nrc_adam.comp" : "nrc_train.comp", 0,
-                              k ? 0 : "#extension GL_NV_cooperative_vector : require\n");
+                              k ? 0 : SHADER_NRC_EXT);
   }
   vk_mkpipes(N->pl, 1, sms, 2, N->p);
   VkDescriptorSetAllocateInfo dai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, g_dpool, 2, N->dsl };
