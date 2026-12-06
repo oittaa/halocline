@@ -3,6 +3,10 @@
 A 64k intro for Linux — **65,520 bytes** (`build/halocline`, 16 bytes free under 64 KiB).  
 Vulkan 1.4 hardware ray tracing (`VK_KHR_ray_query`, `VK_KHR_acceleration_structure`), online-trained Tensor Core Neural Radiance Cache (`VK_NV_cooperative_vector`), high-RAM procedural world precomputation (hydraulically eroded terrains, L3-SDF hero sculptures, Catmull-Clark Arctic Terns, 4K PBR material atlas, 2K live GPU photon-splatted spectral caustics, and fluid/physics bakes), volumetric hydrothermal plumes, bioluminescent abyssal fauna, and a 3-minute 25-track 128 BPM procedural psychill / psy-dub / orchestral soundtrack (*Shpongle Reef*).
 
+[![Watch HALOCLINE in 4K60 on YouTube](https://img.youtube.com/vi/5XBXN8E_e1s/maxresdefault.jpg)](https://youtu.be/5XBXN8E_e1s)
+
+**[Watch the 4K60 master on YouTube →](https://youtu.be/5XBXN8E_e1s)**
+
 ## Requirements
 
 - **OS**: Built and tested for **Ubuntu 26.04 LTS (x86-64)** with X11 / XWayland and ALSA / PipeWire.
@@ -42,6 +46,14 @@ At startup, the per-act GPU timing probe adjusts render scale (`0.75×`–`1.25�
 
 ## Build
 
+Install build & runtime dependencies on Ubuntu 26.04 LTS:
+
+```bash
+sudo apt install gcc make python3 xz-utils libx11-dev libasound2-dev libfreetype-dev libvulkan-dev libshaderc1 fonts-urw-base35
+```
+
+Then build:
+
 ```bash
 make dev        # build/halocline_dev (full CLI, export, diagnostics)
 make release    # build/halocline (<= 65,536-byte raw LZMA1 + x86 BCJ xz shell dropper)
@@ -72,3 +84,7 @@ make test       # build dev and run full 180s 1080p GPU timing sweep
 ./build/halocline_dev --export out_4k --act 4 --spp 32 --nowav
 ./build/halocline_dev --export out_4k --first 7680 --last 7920
 ```
+
+## License
+
+[MIT](LICENSE)
